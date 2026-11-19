@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f4f7fb">
+  <title>ARC-Bench</title>
+  <link rel="stylesheet" href="/styles.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <header class="masthead">
+    <div class="masthead-inner">
+      <a class="brand" href="#catalog"><span class="brand-mark" aria-hidden="true"></span>ARC-Bench</a>
+      <nav id="breadcrumbs" aria-label="Breadcrumb"></nav>
+      <a class="nav-link" id="catalog-link" href="#catalog" hidden>All applications</a>
+    </div>
+  </header>
+  <main id="page" class="page" aria-busy="true">
+    <p class="empty">Loading benchmark applications…</p>
+  </main>
+  <dialog id="image-dialog" aria-labelledby="image-title">
+    <div class="dialog-heading">
+      <h2 id="image-title">Reference image</h2>
+      <form method="dialog"><button class="button secondary">Close</button></form>
+    </div>
+    <img id="full-image" alt="">
+  </dialog>
+</body>
+</html>

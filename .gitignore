@@ -7,3 +7,4 @@ docker-output/
 .env
 .env.*
 project/
+.plan/
