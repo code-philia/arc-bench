@@ -10,15 +10,39 @@ const COLLECTION_ALIASES: Record<string, string[]> = {
   'Book list': ['Book list', 'Books'],
   'Page list': ['Page list', 'Pages'],
   'Chapter list': ['Chapter list', 'Chapters'],
+  'My Most Viewed Favourites': ['My Most Viewed Favourites', 'My Most Viewed Favorites'],
+};
+
+// BookStack implementations commonly use either the source wording or the
+// shorter labels used by the public site. Keep the aliases scoped to the
+// semantic target so equivalent controls remain subject to uniqueness checks.
+const CONTROL_ALIASES: Record<string, string[]> = {
+  'Logout': ['Logout', 'Log out'],
+  'Log out': ['Log out', 'Logout'],
+  'Sign in': ['Sign in', 'Login', 'Log in'],
+  'Login': ['Login', 'Log in', 'Sign in'],
+  'Log in': ['Log in', 'Login', 'Sign in'],
+  'Favourites': ['Favourites', 'Favorites', 'My Favorites'],
+  'Favorites': ['Favorites', 'Favourites', 'My Favorites'],
+  'My Favorites': ['My Favorites', 'Favourites', 'Favorites'],
+  'Favourite': ['Favourite', 'Favorite'],
+  'Favorite': ['Favorite', 'Favourite'],
+  'Unfavorite': ['Unfavorite', 'Unfavourite'],
+  'Unfavourite': ['Unfavourite', 'Unfavorite'],
+  'Confirm': ['Confirm', 'Confirm Delete', 'Confirm deletion'],
+  'Confirm Delete': ['Confirm Delete', 'Confirm', 'Confirm deletion'],
 };
 
 /** Match controls by purpose; static text alone is not an opening action. */
 export function entry(scope: Scope, name: Name): Locator {
-  const semantic = scope.getByRole('button', { name, exact: true })
-    .or(scope.getByRole('link', { name, exact: true }))
-    .or(scope.getByRole('menuitem', { name, exact: true }))
-    .or(scope.getByRole('tab', { name, exact: true }));
-  const custom = scope.getByText(name, { exact: true })
+  const names = typeof name === 'string' ? (CONTROL_ALIASES[name] ?? [name]) : [name];
+  const semanticFor = (role: 'button' | 'link' | 'menuitem' | 'tab') =>
+    names.map(value => scope.getByRole(role, { name: value, exact: true }))
+      .reduce((left, right) => left.or(right));
+  const semantic = semanticFor('button').or(semanticFor('link'))
+    .or(semanticFor('menuitem')).or(semanticFor('tab'));
+  const custom = names.map(value => scope.getByText(value, { exact: true }))
+    .reduce((left, right) => left.or(right))
     .and(scope.locator('[onclick], summary'))
     // Do not count an inner text node separately from its semantic control.
     .and(scope.locator(':not(button *, a *, [role="button"] *, [role="link"] *, [role="menuitem"] *, [role="tab"] *)'));
@@ -54,10 +78,14 @@ export async function navigationEntry(page: Page, name: string): Promise<Locator
     .filter({ has: entry(page, 'Shelves') })
     .filter({ has: entry(page, 'Books') })
     .filter({ visible: true });
+  // Match the named navigation first, then the same navigation inside a
+  // banner/header, as the 12306 and Ctrip helpers do. A number of valid
+  // generated layouts omit the navigation landmark name entirely.
   const navigation = hasPublicEntries(page.getByRole('navigation'));
+  const namedNavigation = hasPublicEntries(page.getByRole('navigation', { name: /^(?:Main navigation|Main|Global navigation)$/i }));
   const header = hasPublicEntries(page.getByRole('banner').or(page.locator('header')));
   return resolveUnique([
-    entry(navigation, name), entry(header, name), entry(page, name),
+    entry(namedNavigation, name), entry(navigation, name), entry(header, name), entry(page, name),
   ], `public navigation entry ${name}`);
 }
 
@@ -159,6 +187,10 @@ export async function region(page: Page, name: string, contextTitle?: string): P
     return visible(value);
   };
   const nativeGroup = title.locator('xpath=ancestor::*[self::section or self::article or self::aside][1]');
+  // Some generated apps use a titled <main> with plain cards and no list or
+  // ARIA role. Treat that page-level titled container as a collection only
+  // when it is outside navigation and there is no more specific group.
+  const titledMain = title.locator('xpath=ancestor::main[1]');
   const cardWithList = title.locator('xpath=ancestor::div[descendant::ul or descendant::ol or descendant::table or descendant::*[@role="list"]][1]');
   const emptyCard = title.locator('xpath=ancestor::div[count(*) > 1][1]');
   const context = boundary && ['Book list', 'Page list', 'Chapter list'].includes(name) ? [boundary] : [];
@@ -172,6 +204,7 @@ export async function region(page: Page, name: string, contextTitle?: string): P
     excludeOtherCollections(nativeGroup),
     excludeOtherCollections(cardWithList),
     excludeOtherCollections(emptyCard),
+    excludeOtherCollections(titledMain),
     ...context,
   ];
   return resolveUnique(contextTitle ? candidates.map(value => ownedBy(page, value, contextTitle)) : candidates, `collection ${name}`);
@@ -212,10 +245,18 @@ export function field(scope: Scope, name: string): Locator {
     : name === 'Page content' || name === 'Write your page content here...'
       ? ['Page content', 'Content', 'Body', 'Write your page content here...'] : [name];
   const label = new RegExp(`^\\s*(?:\\*\\s*)?(?:${aliases.map(escaped).join('|')})\\s*(?:\\*)?\\s*$`, purposeLabel ? 'i' : '');
-  // Union all supported labels/placeholders: competing fields remain ambiguous.
-  return scope.getByLabel(label).or(scope.getByPlaceholder(label))
-    .and(scope.locator('input, textarea, [contenteditable="true"]'))
-    .filter({ visible: true });
+  const controls = scope.locator('input:not([type="hidden"], [type="button"], [type="submit"], [type="reset"]), textarea, select, [contenteditable="true"], [role="combobox"]');
+  // Prefer an actual accessible label, then the other common accessible names
+  // used by the travel-task helpers, and finally support legacy generated HTML
+  // where a label is immediately followed by its control but lacks for/id.
+  const accessible = scope.getByLabel(label)
+    .or(scope.getByPlaceholder(label))
+    .or(scope.getByRole('textbox', { name: label }))
+    .or(scope.getByRole('combobox', { name: label }))
+    .or(scope.getByRole('searchbox', { name: label }));
+  const adjacent = scope.locator('label').filter({ hasText: label })
+    .locator('xpath=following-sibling::*[self::input or self::textarea or self::select][1]');
+  return accessible.or(adjacent).and(controls).filter({ visible: true });
 }
 
 export async function readField(control: Locator): Promise<string> {
@@ -504,16 +545,26 @@ export function loginSubmit(page: Page) {
   });
 }
 
-/** Bound content to the selected object's reading/details card, excluding sidebars and controls. */
+/**
+ * Match prose belonging to the selected object. Details layouts commonly put
+ * the heading/actions in one card and the description/body in a sibling card;
+ * binding the search to the heading's nearest card rejects that valid layout.
+ * Use the page's main content boundary, then exclude navigation, collections,
+ * controls, and foreign object cards.
+ */
 export function detailContent(page: Page, ownerName: string, value: string) {
   return observable(async () => {
     const owner = await visibleTitle(page, ownerName);
+    const main = owner.locator('xpath=ancestor::*[self::main or @role="main"][1]')
+      .filter({ visible: true });
     const scope = await resolveUnique([
+      main,
       owner.locator('xpath=ancestor::*[self::article or self::section][1]').filter({ visible: true }),
       owner.locator('xpath=ancestor::div[count(*) > 1][1]').filter({ visible: true }),
-    ], `details card for ${ownerName}`);
+    ], `details content for ${ownerName}`);
+    const collections = COLLECTION_NAMES.map(name => `[aria-label=${JSON.stringify(name)}] *`).join(',');
     return ownedBy(page, scope.getByText(value, { exact: true })
-      .and(page.locator(':not(a, button, input, textarea, [contenteditable="true"], [contenteditable="true"] *, [role="textbox"], [role="textbox"] *, a *, button *, aside *, nav *, header *, [role="complementary"] *, [role="navigation"] *)'))
+      .and(page.locator(`:not(a, button, input, textarea, [contenteditable="true"], [contenteditable="true"] *, [role="textbox"], [role="textbox"] *, a *, button *, aside *, nav *, header *, [role="complementary"] *, [role="navigation"] *, li, li *, tr, tr *, [role="listitem"], [role="listitem"] *, [role="row"], [role="row"] *, ${collections})`))
       .filter({ visible: true }), ownerName);
   });
 }

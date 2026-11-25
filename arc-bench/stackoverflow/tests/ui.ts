@@ -322,8 +322,20 @@ export function reputationContribution(scope:Locator,reason:string,change:number
 function rawAction(scope: Scope, name: string): Locator {
   const feed=feedScopes.get(scope as Locator);
   const source=feed&&!feedControls.has(name)?feed:scope;
-  const identity = name;
-  let result = source.getByRole('button',{name:identity,exact:true}).or(source.getByRole('link',{name:identity,exact:true}));
+  // Implementations commonly use the public action wording or the shorter
+  // form wording for account controls. Keep these aliases scoped to the
+  // requested action and let the caller's uniqueness check reject ambiguity.
+  const actionAliases: Record<string,string[]> = {
+    'Sign in': ['Sign in', 'Log in', 'Login'],
+    'Log in': ['Log in', 'Sign in', 'Login'],
+    'Create account': ['Create account', 'Sign up', 'Register'],
+    'Save edits': ['Save edits', 'Save changes'],
+    'Next': ['Next', 'Next page'],
+    'Next page': ['Next page', 'Next'],
+  };
+  const identities = actionAliases[name] ?? [name];
+  let result = identities.map(identity => source.getByRole('button',{name:identity,exact:true}).or(source.getByRole('link',{name:identity,exact:true})))
+    .reduce((left,right)=>left.or(right));
   if(['Newest','Active'].includes(name)) {
     // Finite presentation suffixes only; never a substring match on user data.
     result=result.or(scope.getByRole('button',{name:new RegExp(`^${escaped(name)}\\s*(?:Selected|✓)$`),exact:true})
@@ -342,14 +354,21 @@ function rawAction(scope: Scope, name: string): Locator {
   if(['Add Reply','Add comment','Save edits'].includes(name)&&owners.has(scope as Locator)) {
     const fieldName=name==='Add Reply'?'Reply':'Comment';
     const forms=scope.locator('form').filter({has:pageOf(scope).getByRole('textbox',{name:fieldName,exact:true}).or(pageOf(scope).getByLabel(fieldName,{exact:true}))});
-    const controls=forms.getByRole('button',{name:identity,exact:true}).or(forms.getByRole('link',{name:identity,exact:true}));
+    const controls=identities.map(identity => forms.getByRole('button',{name:identity,exact:true}).or(forms.getByRole('link',{name:identity,exact:true})))
+      .reduce((left,right)=>left.or(right));
     bounded=bounded.or(discussionEditor(scope,controls));
   }
   return bounded.filter({visible:true});
 }
 function rawField(scope: Scope, name: string): Locator {
   // Labels and placeholders are both ordinary user-visible field descriptions.
-  const aliases:Record<string,string[]>={X:['X','X link or username'],GitHub:['GitHub','GitHub link or username']};
+  const aliases:Record<string,string[]>={
+    X:['X','X link or username'],
+    GitHub:['GitHub','GitHub link or username'],
+    Body:['Body','Question body','Content'],
+    Tags:['Tags','Tag'],
+    'Your Answer':['Your Answer','Answer'],
+  };
   const identity=aliases[name]?new RegExp(`^(?:${aliases[name].map(escaped).join('|')})$`):name;
   const candidate=scope.getByLabel(identity,{exact:true}).or(scope.getByPlaceholder(identity,{exact:true}))
     .or(scope.getByRole('textbox',{name:identity,exact:true})).or(scope.getByRole('searchbox',{name:identity,exact:true})).or(scope.getByRole('combobox',{name:identity,exact:true}));

@@ -1,16 +1,12 @@
 // requirement: REQ-6.3
-import { test, expect } from "@playwright/test";
-import { button, region, visible, textVisible, openHome, installClock, openSecurity } from "./helpers";
+import { test, visible, textVisible, openHome, openSecurity, securityChange, registerAccount } from "./helpers";
 
-test.beforeEach(async ({ page }) => { await installClock(page); });
-
-test('REQ-6.3: Inspect security settings and reminder', async ({ page }, testInfo) => {
+test('REQ-6.3: Inspect security settings and reminder', async ({ page }) => {
   await openHome(page);
-  await openSecurity(page, 'profile_read');
-  for (const name of ['Login password', 'Bound phone', 'Bound email']) {
-   await visible(region(page, name));
-   await visible(button(region(page, name), 'Change'));
+  await registerAccount(page);
+  await openSecurity(page);
+  for (const name of ['Login password', 'Bound phone', 'Bound email'] as const) {
+    await visible(await securityChange(page, name));
   }
-  await textVisible(page, 'Change your password regularly');
+  await textVisible(page, /(?:change your password regularly|定期(?:更换|修改)(?:密码)?)/i);
 });
-
