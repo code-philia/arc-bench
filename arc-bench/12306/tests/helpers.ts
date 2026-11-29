@@ -206,7 +206,22 @@ export async function guideDropdown(page: Page) {
 }
 
 export function quickGuide(page: Page) {
-    return page.getByRole('region', { name: 'Quick Guide', exact: true }).filter({ visible: true });
+    const title = heading(page, 'Quick Guide');
+    const ownedTitles = ['Quick Guide', 'How to book tickets online?', 'How to change or refund tickets?',
+        'How to check train status?', 'How to use 12306 mobile app?'];
+    const ownedHeading = new RegExp(`^(?:${ownedTitles.map(escapeText).join('|')})$`);
+    const named = page.getByRole('region', { name: 'Quick Guide', exact: true })
+        .or(page.getByRole('group', { name: 'Quick Guide', exact: true }));
+    // A visible title and its own question/More entries also identify the
+    // module. Do not let a page wrapper borrow entries from the header/footer.
+    const headed = page.locator('section, article, aside, div')
+        .filter({ has: title })
+        .filter({ has: link(page, 'How to book tickets online?') })
+        .filter({ has: link(page, moreEntry) })
+        .filter({ hasNot: page.locator('header, footer, main, [role=banner], [role=contentinfo], [role=main]') })
+        .filter({ hasNot: page.getByRole('heading').filter({ hasNotText: ownedHeading }) });
+    // Collapse aliases for the same nested module, not distinct modules.
+    return closestContent(named.or(headed));
 }
 
 export function guideCategory(page: Page, dropdown: Locator, name: string) {
@@ -471,6 +486,19 @@ export const confirmationDialog = (page: Page) => dialog(page, 'Please confirm t
 export const bookingPassengers = (page: Page) => page.getByRole('table', { name: 'Booking passengers', exact: true })
     .or(page.getByRole('table').filter({ has: page.getByRole('columnheader', { name: 'Ticket class', exact: true }) }));
 export const payAction = (surface: Surface) => link(surface, /^Pay(?:\s*\(\s*\d{1,2}:\d{2}\s*\))?$/);
+
+export function paymentCountdown(page: Page) {
+    const duration = /^\d{2}:\d{2}$/;
+    const notice = page.getByText(/\bSeats are locked\b/i).filter({ visible: true });
+    const countdown = region(page, 'Payment countdown');
+    const candidates = countdown.filter({ hasText: duration })
+        .or(countdown.getByText(duration)).or(notice.getByText(duration))
+        .filter({ visible: true });
+    // A plain wrapper and its value can both have text "19:59". Keep the
+    // innermost value while leaving two independent timers ambiguous.
+    const nestedValue = page.locator('*').filter({ hasText: duration }).filter({ visible: true });
+    return candidates.filter({ hasNot: nestedValue });
+}
 
 export function orderRow(page: Page, journey: Journey) {
     return row(page, journey.train).filter({ has: page.getByText(journey.passenger.name, { exact: true }) });

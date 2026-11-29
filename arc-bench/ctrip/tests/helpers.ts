@@ -255,7 +255,9 @@ export async function displayedOrderNumber(scope: Scope) {
 }
 export async function accountDestination(page: Page, name: string) {
   await action(nav(page), 'My account').click();
-  await action(page, name).click();
+  const globalEntry = action(nav(page), name).filter({ visible: true });
+  const fallback = page.locator('html').filter({ hasNot: globalEntry }).locator(action(page, name));
+  await globalEntry.or(fallback).click();
 }
 export async function openPersonal(page: Page, owner?: SeedAccount) {
   if (owner) await loginOwner(page, owner);

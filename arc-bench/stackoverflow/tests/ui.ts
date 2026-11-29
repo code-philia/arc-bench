@@ -44,7 +44,7 @@ export const content = (scope: Scope, text: string) => own(scope,scope.getByText
 const bodyBoundary=':scope *:not(:scope [aria-label="Revision history"],:scope [aria-label="Revision history"] *,:scope [aria-label="Comments"],:scope [aria-label="Comments"] *,:scope [aria-label="Author"],:scope [aria-label="Author"] *,:scope [aria-label="Author information"],:scope [aria-label="Author information"] *,:scope [aria-label="Preview"],:scope [aria-label="Preview"] *,:scope form *,:scope nav *,:scope aside *)';
 export const bodyContent=(scope:Locator,text:string)=>content(scope,text).and(scope.locator(bodyBoundary));
 export function metric(scope: Scope, name: string) {
-  let result=scope.getByRole('status',{name,exact:true}).or(scope.locator('output,span,dd').and(scope.getByLabel(name,{exact:true})));
+  let result=scope.getByRole('status',{name,exact:true}).or(scope.locator('output,span,dd,time').and(scope.getByLabel(name,{exact:true})));
   if(name==='badge notification') {
     // A textual notification is not necessarily an output element. It must
     // still belong to the displayed profile, never an editor or sidebar.
@@ -180,12 +180,15 @@ export function displayTag(scope: Scope, name: string): Locator {
     .and(scope.getByText(name,{exact:true})))).and(scope.locator(':scope *:not(:scope [aria-label^="Comment "] *,:scope [aria-label^="Answer by "] *,:scope [aria-label="Author"] *,:scope [aria-label="Badges"] *,:scope aside *,:scope nav *)')).filter({visible:true});
 }
 export async function tagDisplayCount(scope:Scope,name:string) {
+  const tagLists=scope.getByRole('list',{name:'Tags',exact:true}).or(scope.locator('[aria-label="Tags"]'));
+  const items=own(scope,tagLists.getByRole('listitem').filter({hasText:new RegExp('^'+escaped(name)+'$')}))
+    .and(scope.locator(':scope *:not(:scope [aria-label="Comments"] *,:scope [aria-label^="Comment "] *,:scope [aria-label="Answers"] *,:scope [aria-label^="Answer by "] *,:scope [aria-label="Author"] *,:scope aside *,:scope nav *,:scope form *,:scope [aria-label="Preview"] *)'));
   const chips=own(scope,scope.locator('div > span').and(scope.getByText(name,{exact:true})))
     .and(scope.locator(':scope *:not(:scope [aria-label^="Comment "] *,:scope [aria-label^="Answer by "] *,:scope [aria-label="Author"] *,:scope [aria-label="Badges"] *,:scope aside *,:scope nav *,:scope form *,:scope [aria-label="Preview"] *)'));
-  const candidates=displayTag(scope,name).or(chips).filter({visible:true});
-  return candidates.evaluateAll(elements=>elements.filter(element=>{
+  const candidates=displayTag(scope,name).or(chips).or(items).filter({visible:true});
+  return candidates.evaluateAll(elements=>elements.filter(element=>!elements.some(other=>other!==element&&element.contains(other))).filter(element=>{
     if(element.closest('[aria-hidden="true"],form,input,textarea,select,[contenteditable]:not([contenteditable="false"])'))return false;
-    if(element.matches('a,button,[role="button"],[role="link"],ul li > span,[aria-label="Tags"] > span,[role="list"] > span'))return true;
+    if(element.matches('a,button,[role="button"],[role="link"],li,[role="listitem"],ul li > span,[aria-label="Tags"] > span,[role="list"] > span'))return true;
     if(!(element instanceof HTMLElement)||element.tagName!=='SPAN'||element.closest('p,blockquote,pre,[aria-label="Question body"]'))return false;
     const group=element.parentElement;if(!group||group.tagName!=='DIV'||[...group.children].some(child=>child.tagName!=='SPAN')||[...group.childNodes].some(node=>node.nodeType===Node.TEXT_NODE&&node.textContent?.trim()))return false;
     const style=getComputedStyle(element),background=style.backgroundColor;
@@ -233,8 +236,9 @@ export function collection(scope: Scope, prefix: string) {
 export function navigation(page: Page, name: string, entries: string[]) {
   let native=page.locator('nav');
   for (const entry of entries) native=native.filter({has:action(page,entry)});
-  return page.getByRole('navigation',{name,exact:true})
-    .or(page.locator('nav').and(page.getByLabel(name,{exact:true}))).or(native);
+  const named=page.getByRole('navigation',{name,exact:true})
+    .or(page.locator('nav').and(page.getByLabel(name,{exact:true}))).filter({visible:true});
+  return named.or(page.locator('html').filter({hasNot:named}).locator(native.filter({visible:true})));
 }
 const escaped = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 // Current action names are explicitly prescribed by the requirements.
@@ -310,14 +314,22 @@ export async function catalogPagination(page:Page,name:'Tags'|'Users') {
 }
 export function reputationContribution(scope:Locator,reason:string,change:number,parentTitle:string) {
   const signed=(change>0?'+':'')+change;
-  const line=new RegExp(`^\\s*${escaped(reason)}\\s*${escaped(signed)}(?=\\s|${escaped(parentTitle)}|$)`);
-  const page=pageOf(scope),types='article,li,[role="listitem"],div';
-  const contribution=/^\s*(?:question|answer) upvoted\s*[+-]\d+/;
+  const page=pageOf(scope),nativeTypes='article,li,[role="listitem"],tr';
+  const readonly=page.locator('*:not(a,a *,button,button *,time,time *,nav,nav *,aside,aside *,form,form *,input,textarea,select,[contenteditable]:not([contenteditable="false"]),[contenteditable]:not([contenteditable="false"]) *)');
+  // A record may show its date or signed change before its reason. Match
+  // independent local facts, never reason/value words borrowed from its link.
+  const withText=(rows:Locator,pattern:RegExp)=>{
+    const text=page.getByText(pattern).and(readonly).filter({visible:true});
+    return rows.and(text).or(rows.filter({has:text}));
+  };
   const controls=page.getByRole('button').or(page.getByRole('link'));
-  const nested=page.locator(types).filter({hasText:contribution}).filter({has:controls});
-  const rows=scope.locator(types).filter({hasText:contribution}).filter({has:controls})
-    .filter({hasNot:nested}).and(scope.locator(':scope *:not(:scope aside *,:scope nav *,:scope form *)'));
-  return rows.filter({hasText:line}).filter({has:action(page,parentTitle)}).filter({visible:true});
+  const candidates=page.locator(nativeTypes).filter({hasNot:page.locator(nativeTypes)})
+    .or(page.locator('div,section').filter({hasNot:page.locator(nativeTypes)})).filter({has:controls});
+  const records=withText(withText(candidates,/(?<!\w)(?:question|answer)\s+upvoted(?!\w)/i),/(?<![\w.+-])[+-]\d+(?![\d.])/);
+  const rows=records.filter({hasNot:records}).and(scope.locator(':scope *:not(:scope aside *,:scope nav *,:scope form *)'));
+  return withText(withText(rows,new RegExp(`(?<!\\w)${escaped(reason)}(?!\\w)`,'i')),
+    new RegExp(`(?<![\\w.+-])${escaped(signed)}(?![\\d.])`))
+    .filter({has:action(page,parentTitle)}).filter({visible:true});
 }
 function rawAction(scope: Scope, name: string): Locator {
   const feed=feedScopes.get(scope as Locator);

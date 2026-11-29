@@ -1,5 +1,6 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
 export { test, expect };
+import { expectLightGreenSurface } from './visual';
 type Scope = Page | Locator;
 const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 export function action(scope: Scope, name: string) {
@@ -24,16 +25,24 @@ export function note(scope: Scope, title: string): Locator {
 }
 
 export function section(page: Page, name: string) {
+  const title = page.getByRole('heading', { name, exact: true })
+    .or(page.getByText(name, { exact: true }).and(page.locator(':not(a,button,input,label,nav *,[role="navigation"] *)')));
+  const ordinary = page.locator('section, aside, main, div, fieldset').filter({ has: title })
+    .filter({ hasNot: page.locator('header,footer,nav,[role="navigation"]') });
   return innermost(page.getByRole('region', { name, exact: true })
     .or(page.getByRole('group', { name, exact: true }))
-    .or(page.locator('section, aside, main').filter({ has: page.getByRole('heading', { name, exact: true }) })));
+    .or(ordinary));
 }
 
 export function sidebar(page: Page) {
   const controls = (scope: Locator) => scope.filter({ has: action(page, 'Notes') }).filter({ has: action(page, 'Edit Labels') });
+  const ordinary = controls(page.locator('aside, section, div, [role="complementary"]'))
+    .filter({ has: action(page, 'Trash') })
+    .filter({ hasNot: page.locator('main,article,header,footer,dialog,[role="main"],[role="dialog"]') })
+    .filter({ hasNot: action(page, 'Take a note') });
   return innermost(page.getByRole('navigation', { name: 'Sidebar', exact: true })
     .or(controls(page.getByRole('navigation')))
-    .or(controls(page.locator('aside')).filter({ has: action(page, 'Trash') })));
+    .or(ordinary));
 }
 
 export function sidebarAction(sidebar: Locator, name: string) {
@@ -93,9 +102,10 @@ export function editor(page: Page) {
 }
 
 export function panel(page: Page, name: string) {
-  return innermost(page.getByRole('dialog', { name, exact: true })
-    .or(page.getByRole('form', { name, exact: true }))
-    .or(page.locator('section, form, dialog, [role="dialog"]').filter({ has: page.getByRole('heading', { name, exact: true }) })));
+  const names = name === 'Note labels' ? /^(?:Note labels|Labels|Select labels|Choose labels)$/i : name;
+  return innermost(page.getByRole('dialog', { name: names, exact: true })
+    .or(page.getByRole('form', { name: names, exact: true }))
+    .or(page.locator('section, form, dialog, [role="dialog"]').filter({ has: page.getByRole('heading', { name: names, exact: true }) })));
 }
 
 export function notice(page: Page, name: string) {
@@ -105,8 +115,12 @@ export function notice(page: Page, name: string) {
       .filter({ hasNot: page.getByText(name, { exact: true }).filter({ visible: false }) })));
 }
 
-export const noteAction = (page: Page, title: string, name: string) =>
-  action(note(page, title), name + ' ' + title).or(action(note(page, title), name));
+export function noteAction(page: Page, title: string, name: string) {
+  const owner = note(page, title);
+  const command = action(owner, name + ' ' + title).or(action(owner, name));
+  if (name !== 'Pin' && name !== 'Unpin') return command;
+  return command.or(owner.getByRole('checkbox', { name: /^Pin(?: note)?$/, checked: name === 'Unpin' }));
+}
 
 export async function expectPinAction(page: Page, title: string, pinned: boolean) {
   const command = noteAction(page, title, pinned ? 'Unpin' : 'Pin');
@@ -142,7 +156,11 @@ export async function createNote(page: Page, title: string, content: string,
   await beginNote(page);
   await field(editor(page), 'Title').fill(title);
   await noteContent(page).fill(content);
-  if (options.pinned) await action(editor(page), 'Pin note').click();
+  if (options.pinned) {
+    const pin = toggle(editor(page), 'Pin note');
+    if (await pin.count()) await pin.check();
+    else await action(editor(page), 'Pin note').click();
+  }
   if (options.green) {
     await action(editor(page), 'Background color').click();
     await chooseGreen(page);
@@ -199,49 +217,139 @@ export async function openNote(page: Page, title: string) {
 }
 
 export async function chooseGreen(page: Page) {
-  await action(page, 'Light green').or(page.getByRole('radio', { name: 'Light green', exact: true }).filter({ visible: true })).click();
+  await action(page, 'Light green').or(page.getByRole('radio', { name: 'Light green', exact: true }))
+    .or(page.getByRole('option', { name: 'Light green', exact: true })).filter({ visible: true }).click();
 }
 
+async function descriptions(scope: Locator): Promise<string> {
+  return scope.evaluateAll(elements => elements.filter(el => el.checkVisibility()).map(el =>
+    [el.getAttribute('aria-description'), ...(el.getAttribute('aria-describedby') ?? '').split(/\s+/)
+      .filter(Boolean).map(id => document.getElementById(id)?.textContent)].filter(Boolean).join(' ')).join('\n'));
+}
+
+// Accept state exposed on a control, an associated description, or selected palette option.
 export async function expectGreen(page: Page, title: string) {
   const record = note(page, title);
-  await expect.poll(() => record.evaluate(el => {
-    const rgba = getComputedStyle(el).backgroundColor.match(/[\d.]+/g)?.map(Number) ?? [];
-    const [r, g, b, a = 1] = rgba;
-    return a > 0 && r >= 100 && b >= 100 && g >= 150 && g - r >= 6 && g - b >= 6;
-  }), { message: 'the note surface itself is light green' }).toBe(true);
+  await expectLightGreenSurface(record);
   await record.hover();
-  const descriptive = action(record, 'Background color ' + title + ': Light green').or(action(record, 'Background color: Light green'));
-  const control = descriptive.or(noteAction(page, title, 'Background color'));
-  await expect(control).toBeVisible();
-  if (await descriptive.count() === 0) await expect(control).toHaveAccessibleDescription(/\bLight green\b/i);
+  const control = record.getByRole('button', { name: /Background color/i })
+    .or(record.getByRole('link', { name: /Background color/i }))
+    .or(record.getByRole('menuitem', { name: /Background color/i })).filter({ visible: true });
+  await expect(control).toHaveCount(1);
+  const identifiesGreen = async () => /Light green/i.test((await control.ariaSnapshot()) + ' ' + await descriptions(control));
+  if (await identifiesGreen()) return;
+  await control.click();
+  const choice = action(page, 'Light green').or(page.getByRole('radio', { name: 'Light green', exact: true }))
+    .or(page.getByRole('option', { name: 'Light green', exact: true })).filter({ visible: true });
+  await expect(choice).toHaveCount(1);
+  await expect.poll(async () => /Light green/i.test((await control.ariaSnapshot()) + ' ' + await descriptions(control))
+    || await choice.evaluate(el => ['aria-checked', 'aria-selected', 'aria-pressed'].some(attr => el.getAttribute(attr) === 'true')
+      || el instanceof HTMLInputElement && el.checked
+      || el instanceof HTMLOptionElement && el.selected)
+    || /(?:selected|checked|current)/i.test((await choice.innerText()) + ' ' + await descriptions(choice)),
+  { message: 'the color control or its palette identifies Light green as selected' }).toBe(true);
+  await page.keyboard.press('Escape');
+}
+
+export async function expectLayout(page: Page, layout: 'Grid view' | 'List view') {
+  // The state need not live in the Notes region's description. Read the accessible
+  // tree so status text, pressed buttons, labels and descriptions are all accepted.
+  await expect.poll(async () => {
+    const snapshot = await page.locator('body').ariaSnapshot() + '\n' + await descriptions(page.locator('[aria-description],[aria-describedby]'));
+    const current = layout.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const opposite = layout === 'Grid view' ? 'List view' : 'Grid view';
+    return snapshot.split('\n').some(line => {
+      if (!new RegExp(current, 'i').test(line)) return false;
+      if (/\[(?:pressed|selected|checked)(?:=true)?\]/i.test(line)) return true;
+      if (new RegExp(`(?:button|link|menuitem|tab).*${current}`, 'i').test(line)) return false;
+      return !new RegExp(opposite, 'i').test(line);
+    });
+  }, { message: `the current ${layout} is exposed to assistive technology` }).toBe(true);
 }
 
 export async function expectHighlighted(page: Page, title: string, text: string, keyword: string) {
-  const record = note(page, title);
-  const host = record.getByText(text, { exact: true }).filter({ visible: true });
-  const tokens = host.locator('mark, span, b, strong, em, [role="region"]')
-    .filter({ hasText: new RegExp('^' + escape(keyword) + '$', 'i'), visible: true });
-  const fragments = tokens.filter({ hasNot: page.locator('mark, span, b, strong, em, [role="region"]')
-    .filter({ hasText: new RegExp('^' + escape(keyword) + '$', 'i'), visible: true }) });
-  const expected = text.toLowerCase().split(keyword.toLowerCase()).length - 1;
-  await expect(fragments).toHaveCount(expected);
-  for (const fragment of await fragments.all()) {
-    await expect.poll(() => fragment.evaluate(el => {
-      const painted = (node: Element | null) => {
-        while (node) {
-          const color = getComputedStyle(node).backgroundColor;
-          if (color !== 'rgba(0, 0, 0, 0)') return color;
-          node = node.parentElement;
+  const host = note(page, title).getByText(text, { exact: true }).filter({ visible: true });
+  await expect(host).toHaveCount(1);
+  await expect.poll(() => host.evaluate((root, { text, keyword }) => {
+    // Compare painted text styles at character positions rather than prescribing
+    // wrapper tags. CSS Custom Highlight ranges are checked in the same offsets.
+    const renderedStyle = (element: Element) => {
+      const style = getComputedStyle(element);
+      let background = style.backgroundColor, ancestor = element.parentElement;
+      while ((background === 'rgba(0, 0, 0, 0)' || background === 'transparent') && ancestor) {
+        background = getComputedStyle(ancestor).backgroundColor; ancestor = ancestor.parentElement;
+      }
+      return [style.color, background, style.fontWeight, style.fontStyle,
+        style.textDecorationLine, style.textDecorationColor, style.textShadow].join('|');
+    };
+    const baseline = renderedStyle(root);
+    const nodes: { node: Text; start: number; end: number }[] = [];
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    let node: Node | null, length = 0;
+    while ((node = walker.nextNode())) {
+      nodes.push({ node: node as Text, start: length, end: length + node.textContent!.length });
+      length += node.textContent!.length;
+    }
+    const actualText = nodes.map(item => item.node.data).join('');
+    if (actualText !== text) return false;
+    const expected = new Array(length).fill(false), painted = new Array(length).fill(false);
+    const lower = text.toLowerCase(), query = keyword.toLowerCase();
+    for (let start = lower.indexOf(query); start >= 0; start = lower.indexOf(query, start + query.length))
+      expected.fill(true, start, start + query.length);
+    for (const item of nodes) {
+      let element = item.node.parentElement;
+      while (element && element !== root) {
+        if (element.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })
+          && renderedStyle(element) !== baseline) {
+          painted.fill(true, item.start, item.end); break;
         }
-        return 'rgb(255, 255, 255)';
-      };
-      const style = getComputedStyle(el), parent = getComputedStyle(el.parentElement!);
-      return el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })
-        && (painted(el) !== painted(el.parentElement) || style.color !== parent.color
-          || style.fontWeight !== parent.fontWeight || style.fontStyle !== parent.fontStyle
-          || style.textDecorationLine !== parent.textDecorationLine);
-    }), { message: 'the matching fragment is visibly highlighted' }).toBe(true);
-  }
+        element = element.parentElement;
+      }
+    }
+    const registry = (CSS as unknown as { highlights?: Map<string, Iterable<Range>> }).highlights;
+    if (registry) for (const [name, ranges] of registry) {
+      for (const range of ranges) for (const item of nodes) for (let offset = 0; offset < item.node.length; offset++) {
+        if (range.comparePoint(item.node, offset) !== 0 || range.comparePoint(item.node, offset + 1) !== 0) continue;
+        const probe = document.createRange();
+        probe.setStart(item.node, offset); probe.setEnd(item.node, offset + 1);
+        if (probe.compareBoundaryPoints(Range.START_TO_START, range) < 0
+          || probe.compareBoundaryPoints(Range.END_TO_END, range) > 0) continue;
+        const style = getComputedStyle(item.node.parentElement!, `::highlight(${name})`);
+        const parent = getComputedStyle(item.node.parentElement!);
+        const distinct = ['color', 'backgroundColor', 'textDecorationLine', 'textShadow'].some(key => {
+          const value = style[key as keyof CSSStyleDeclaration];
+          return typeof value === 'string' && value !== '' && value !== 'none'
+            && value !== 'transparent' && value !== 'rgba(0, 0, 0, 0)'
+            && value !== parent[key as keyof CSSStyleDeclaration];
+        });
+        if (distinct) painted[item.start + offset] = true;
+      }
+    }
+    return expected.some(Boolean) && expected.every((value, index) => value === painted[index]);
+  }, { text, keyword }), { message: 'only matching text is visibly highlighted, independent of markup' }).toBe(true);
+}
+
+// Capture business identities while Trash is populated; empty-state wrappers are
+// not notes, and an empty collection is allowed to disappear completely.
+export async function deletedNoteTitles(page: Page): Promise<string[]> {
+  const collection = section(page, 'Deleted notes');
+  const candidates = collection.locator('article, li, tr:has(td), [role="region"], [role="group"], [role="listitem"], [role="row"]')
+    .filter({ visible: true });
+  const titles = await candidates.evaluateAll(elements => elements.flatMap(el => {
+    const name = el.getAttribute('aria-label');
+    const heading = el.querySelector('h1,h2,h3,h4,h5,h6,[role="heading"]');
+    const open = Array.from(el.querySelectorAll('button,[role="button"]')).find(button => /^Open /i.test(button.getAttribute('aria-label') ?? ''));
+    const firstText = Array.from(el.childNodes).map(node => node.textContent?.trim()).find(Boolean);
+    const title = name || heading?.textContent?.trim() || open?.getAttribute('aria-label')?.replace(/^Open /i, '') || firstText;
+    return title ? [title] : [];
+  }));
+  const result: string[] = [];
+  for (const title of new Set(titles)) if (await note(page, title).count()) result.push(title);
+  return result;
+}
+
+export async function expectNotesAbsent(page: Page, titles: string[]) {
+  for (const title of titles) await expect(note(page, title)).toBeHidden();
 }
 export async function more(page: Page, title: string) {
   await note(page, title).hover();
@@ -294,17 +402,34 @@ export async function labelField(dialog: Locator, value: string, previousName = 
 
 export async function labelCommand(dialog: Locator, command: 'Save label' | 'Delete label', original: string, value = original) {
   const field = await labelField(dialog, value, original);
-  const row = field.locator('xpath=ancestor::*[self::li or self::tr or self::fieldset or @role="listitem" or @role="row"][1]')
-    .and(dialog.locator('*'));
-  return action(dialog, command + ' ' + original).or(action(row, command)).or(action(row, command + ' ' + value));
+  const named = action(dialog, command + ' ' + original).or(action(dialog, command + ' ' + value));
+  if (await named.count()) return named;
+  // Walk outward from the identified field, accepting any container tag. A
+  // generic action is safe only while that owner contains a single label field.
+  const owners = field.locator('xpath=ancestor::*').and(dialog.locator('*'));
+  for (let index = await owners.count() - 1; index >= 0; index--) {
+    const owner = owners.nth(index);
+    if (await owner.locator('input,textarea').filter({ visible: true }).count() !== 1) continue;
+    const generic = action(owner, command);
+    if (await generic.count() === 1) return generic;
+  }
+  return named;
 }
 export async function chooseLabels(page: Page, labels: string[], checked = true) {
   const dialog = panel(page, 'Note labels');
   await expect(dialog).toBeVisible();
   for (const label of labels) {
-    const control = toggle(dialog, label);
-    if (await control.isChecked() !== checked) await control.click();
-    await expect(control).toBeChecked({ checked });
+    const control = toggle(dialog, label).or(dialog.getByRole('option', { name: label, exact: true }))
+      .or(dialog.getByRole('button', { name: label, exact: true }).and(dialog.locator('[aria-pressed]'))).filter({ visible: true });
+    await expect(control).toHaveCount(1);
+    const selected = async () => control.evaluate(element => {
+      if (element instanceof HTMLInputElement) return element.checked;
+      const value = element.getAttribute('aria-checked') ?? element.getAttribute('aria-selected') ?? element.getAttribute('aria-pressed');
+      return value === 'true' ? true : value === 'false' ? false : null;
+    });
+    expect(await selected(), 'The label option exposes its selected state').not.toBeNull();
+    if (await selected() !== checked) await control.click();
+    await expect.poll(selected).toBe(checked);
   }
   await action(dialog, 'Done').click();
   await expect(dialog).toBeHidden();

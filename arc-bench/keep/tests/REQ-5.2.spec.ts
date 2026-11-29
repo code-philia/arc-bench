@@ -1,17 +1,17 @@
 // requirement: REQ-5.2
-import { test, expect, action, note, section, bounds, openHome, createNote, expectNote } from './helpers';
+import { test, expect, action, note, bounds, openHome, createNote, expectNote, expectLayout } from './helpers';
 import { noteInput } from './fixtures/data';
 
 test('REQ-5.2: Switch grid to list and back', async ({ page }) => {
   const input = noteInput();
   await openHome(page);
   await expect(action(page, 'List view')).toBeVisible();
-  await expect(section(page, 'Notes')).toHaveAccessibleDescription(/Grid view/i);
+  await expectLayout(page, 'Grid view');
   const titles = ['View alpha', 'View beta', 'View gamma'].map(example => input.name(example));
   for (const title of titles) await createNote(page, title, input.body('Layout content'));
   await action(page, 'List view').click();
   await expect(action(page, 'Grid view')).toBeVisible();
-  await expect(section(page, 'Notes')).toHaveAccessibleDescription(/List view/i);
+  await expectLayout(page, 'List view');
   // Responsive geometry is observed without prescribing a DOM or exact widths.
   await expect(async () => {
     const boxes = [];
@@ -24,7 +24,7 @@ test('REQ-5.2: Switch grid to list and back', async ({ page }) => {
   for (const title of titles) await expectNote(page, title, input.body('Layout content'));
   await action(page, 'Grid view').click();
   await expect(action(page, 'List view')).toBeVisible();
-  await expect(section(page, 'Notes')).toHaveAccessibleDescription(/Grid view/i);
+  await expectLayout(page, 'Grid view');
   await expect.poll(async () => {
     const boxes = await Promise.all(titles.map(title => bounds(note(page, title))));
     return Math.max(...boxes.map(box => box.x)) - Math.min(...boxes.map(box => box.x));

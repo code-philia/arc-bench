@@ -70,6 +70,20 @@ export function region(scope: Scope, name: string): Locator {
     const label = scope.locator('dt, th').filter({ hasText: exactName(name, true) });
     ordinary = ordinary.or(label.locator('xpath=following-sibling::*[1][self::dd or self::td]'))
       .or(scope.locator('p, span, li').filter({ hasText: new RegExp('^' + escape(name) + '\\s*:?\\s*(?:USD\\s*|\\$)?\\s*\\d+(?:\\.\\d+)?(?:\\s*USD)?$') }));
+    const caption = scope.getByText(new RegExp('^' + escape(name) + ':?$', 'i'))
+      .and(scope.locator('span,label,p,dt,th')).filter({ visible: true });
+    const amount = /^(?:USD\s*|\$)?\s*\d+(?:\.\d+)?(?:\s*USD)?$/;
+    ordinary = ordinary.or(caption.locator('xpath=following-sibling::*[1]')
+      .and(scope.getByText(amount, { exact: true })).filter({ visible: true }));
+  }
+  if (name === 'Product information') {
+    const nestedProduct = scope.locator('article,section,[role="article"],[role="region"]')
+      .filter({ has: scope.getByRole('heading', { name: knownName }) })
+      .filter({ hasNot: scope.getByRole('heading', { level: 1, name: knownName }) });
+    ordinary = ordinary.or(scope.locator('main,section,article,div')
+      .filter({ has: scope.getByRole('heading', { level: 1, name: knownName }) })
+      .filter({ has: field(scope, 'Quantity') }).filter({ has: action(scope, 'Add to cart') })
+      .filter({ hasNot: scope.locator('header,nav,aside,footer') }).filter({ hasNot: nestedProduct }));
   }
   if (name === 'Filters') {
     ordinary = ordinary.or(scope.locator('aside, section, fieldset, form').filter({ has: choice(scope, 'checkbox', 'In stock') })
@@ -95,8 +109,12 @@ export function region(scope: Scope, name: string): Locator {
 }
 
 export function nav(page: Page) {
-  return visibleLeaves(page.getByRole('navigation', { name: 'Global navigation', exact: true })
-    .or(page.locator('nav, header').filter({ has: action(page, 'Logo') }).filter({ has: action(page, 'Cart') })));
+  const named = page.getByRole('navigation', { name: /^(?:Global navigation|Main navigation)$/i }).filter({ visible: true });
+  const logo = action(page, 'Logo').or(page.getByRole('link', { name: /^my\s*store$/i }));
+  const ordinary = visibleLeaves(page.locator('nav,header,div,section,[role="banner"],[role="navigation"]')
+    .filter({ has: logo }).filter({ has: action(page, 'Cart') })
+    .filter({ hasNot: page.locator('main,article,aside,footer,dialog,[role="main"],[role="dialog"]') }));
+  return named.or(page.locator('html').filter({ hasNot: named }).locator(ordinary));
 }
 
 function navigationSurfaces(page: Page) {
@@ -140,6 +158,37 @@ export function record(scope: Scope, name: string, kind: 'product' | 'cart' | 'a
     : kind === 'order' || kind === 'cart' ? scope.getByRole('row', named)
       : kind === 'address' ? scope.getByRole('article', named) : scope.getByRole('listitem', named);
   const alternatives = kind === 'address' ? records.filter({ has: action(scope, 'Update').or(action(scope, 'Delete')) }) : records;
+  if (kind === 'wishlist') {
+    // Ordinary card layouts are valid too. Require the record's actions in the
+    // same smallest container, so a neighbouring card cannot supply them.
+    const containers = scope.locator('div, section, article, li, tr, [role="listitem"], [role="article"], [role="row"]');
+    const controls = containers.filter({ has: action(scope, 'Edit') }).filter({ has: action(scope, 'Delete') })
+      .or(containers.filter({ has: action(scope, 'Remove') }).filter({ has: action(scope, 'Add to cart') }));
+    const foreignOpening = scope.getByRole('link').filter({ visible: true })
+      .filter({ hasNotText: new RegExp('^(?:' + escape(name) + '|Edit|Delete|Remove|Add to cart)$', 'i') });
+    const foreignProduct = scope.getByText(knownName).filter({ visible: true })
+      .filter({ hasNotText: exactName(name, true) });
+    const cards = visibleLeaves(controls.filter({ has: scope.getByText(name, { exact: true }).filter({ visible: true }) })
+      .filter({ hasNot: foreignOpening }).filter({ hasNot: foreignProduct }));
+    return visibleLeaves(semantic.or(alternatives).or(cards));
+  }
+  if (kind === 'product' || kind === 'cart') {
+    const identity = scope.getByText(name, { exact: true }).filter({ visible: true });
+    const foreign = scope.getByText(knownName).filter({ visible: true }).filter({ hasNotText: exactName(name, true) });
+    let cards = scope.locator('div,section,article,li,tr,[role="listitem"],[role="row"]')
+      .filter({ has: identity }).filter({ hasNot: foreign })
+      .filter({ hasNot: scope.locator('header,nav,aside,footer') });
+    if (kind === 'cart') cards = cards.filter({ has: field(scope, 'Quantity') }).filter({ has: action(scope, 'Delete') });
+    else cards = cards.filter({ has: action(scope, name, true) })
+      .filter({ has: scope.getByText(/(?:USD\s*|\$)\s*\d+(?:\.\d+)?/)
+        .or(scope.getByRole('region', { name: 'Sale price', exact: true }))
+        .or(scope.getByLabel('Sale price', { exact: true })).filter({ visible: true }) });
+    if (kind === 'cart') return visibleLeaves(semantic.or(alternatives).or(cards));
+    // Preserve a complete recognized record; an inner name/price fragment is only a fallback.
+    const preferred = visibleLeaves(semantic.or(alternatives));
+    const fallback = scope.locator('html').filter({ hasNot: preferred }).locator(visibleLeaves(cards));
+    return preferred.or(fallback);
+  }
   return visibleLeaves(semantic.or(alternatives));
 }
 
@@ -171,7 +220,7 @@ export function cartRow(page: Page, name: string) {
   return candidates.and(cartSurface(page, candidates).or(collection).locator('*'));
 }
 export function emptyCartMessage(page: Page) {
-  const sentence = /(?:(?:your )?(?:shopping )?cart is empty|(?:there are )?no (?:more )?items in your cart)/.source;
+  const sentence = /(?:(?:your )?(?:shopping )?cart is (?:currently |still )?empty|(?:(?:there are|you have) )?no (?:more )?(?:items|products)(?: left)? in (?:your|the) (?:shopping )?cart)/.source;
   const wording = new RegExp('^' + sentence + '(?:[.!]\\s+' + sentence + ')?[.!]?$', 'i');
   const message = page.getByText(wording)
     .and(pageContent(page)).filter({ visible: true });
@@ -217,6 +266,19 @@ export function addressRecord(page: Page, alias: string) { return record(page, a
 export function feedback(page: Page, name: string, text: RegExp) {
   const messages = page.getByRole('status').or(page.getByRole('alert')).or(page.locator('[aria-live="polite"], [aria-live="assertive"]'));
   return visibleLeaves(region(page, name).or(messages).filter({ hasText: text }));
+}
+
+export function profileUpdateFeedback(page: Page) {
+  const positive = /\b(?:saved|updated|success(?:ful(?:ly)?)?)\b|\bchanges?\b.*\bapplied\b/i;
+  const negative = /\b(?:failed|failure|unsuccessful|error|unable)\b|\b(?:not|couldn't|could not)(?:\s+\w+){0,3}\s+(?:saved|updated|applied|successful)\b/i;
+  return feedback(page, 'Profile update', positive).filter({ hasNotText: negative });
+}
+
+// currentSrc is the resource actually selected by <picture>/srcset. A loaded
+// resource is required: a temporarily empty source must not count as a switch.
+export async function imageResource(image: Locator): Promise<string> {
+  return image.evaluate(el => el instanceof HTMLImageElement && el.complete && el.naturalWidth > 0
+    ? el.currentSrc || el.src : '');
 }
 
 export async function expectAverageRating(reviews: Locator) {
@@ -284,11 +346,24 @@ export async function home(page: Page) {
 export async function tabTo(page: Page, target: Locator) {
   await expect(target).toBeVisible();
   // Bounded keyboard traversal observes focus through the exposed UI, never DOM tab indices.
-  for (let i = 0; i < 150; i++) {
-    await page.keyboard.press('Tab');
-    if (await target.evaluate(el => el === document.activeElement)) return;
+  // Resolve once, refreshing if keyboard interaction replaces the target node.
+  let handle = await target.elementHandle();
+  try {
+    for (let i = 0; i < 150; i++) {
+      await page.keyboard.press('Tab');
+      if (!handle || !await handle.evaluate(el => el.isConnected)) {
+        await handle?.dispose();
+        handle = await target.elementHandle();
+      }
+      if (handle && await handle.evaluate(el => el === document.activeElement)) {
+        await expect(target).toBeFocused();
+        return;
+      }
+    }
+    await expect(target).toBeFocused();
+  } finally {
+    await handle?.dispose();
   }
-  await expect(target).toBeFocused();
 }
 export async function men(page: Page) {
   await action(nav(page), 'CLOTHES').hover();
@@ -329,8 +404,13 @@ function productEntries(page: Page) {
   const records = page.locator('article, li, tr, [role="listitem"], [role="article"], [role="row"]');
   const opening = page.getByRole('link').or(page.getByRole('button')).or(page.locator('a[onclick]'));
   const title = page.getByText(knownName).filter({ visible: true });
+  const productLink = page.getByRole('link', { name: knownName }).or(page.getByRole('button', { name: knownName }));
+  const price = page.getByText(/(?:USD\s*|\$)\s*\d+(?:\.\d+)?/)
+    .or(page.getByRole('region', { name: 'Sale price', exact: true })).or(page.getByLabel('Sale price', { exact: true }));
+  const ordinary = page.locator('div,section,article,li,tr,[role="listitem"],[role="row"]')
+    .filter({ has: productLink }).filter({ has: price }).filter({ hasNot: page.locator('header,nav,aside,footer') });
   return visibleLeaves(page.getByRole('region', { name: /^Product (?!list$)/ })
-    .or(records.filter({ has: title })).or(records.filter({ has: opening }).filter({ has: page.getByRole('img') })));
+    .or(records.filter({ has: title })).or(records.filter({ has: opening }).filter({ has: page.getByRole('img') })).or(ordinary));
 }
 
 export function listingProducts(page: Page) {

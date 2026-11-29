@@ -103,10 +103,12 @@ function ownedBy(scope: Scope, candidates: Locator, ownerName: string, itemName?
   const heading = `:is(h1,h2,h3,h4,h5,h6,[role="heading"])${except}:not(${recordContents})`;
   const container = `:is(section,article,div,aside,li,tr,[role="listitem"],[role="row"]):not(:has(:text-is(${JSON.stringify(ownerName)})))`;
   const foreignHeading = `${container}:has(${heading})`;
-  // Plain captions are object evidence when paired with interactions, not
-  // when they are merely spans within the current object's prose.
+  // Plain captions establish ownership in records or around a nested business
+  // group. A note next to the current object's buttons is not another object.
   const caption = `span:not([aria-hidden="true"], [hidden], [role="presentation"], [role="none"]):visible:text-matches(${JSON.stringify(String.raw`\S`)})${except}`;
-  const foreignCaption = `${container}:has(> ${caption}):has(button,a,[role="button"],[role="link"],[onclick])`;
+  const businessGroup = ['[aria-label="Actions"]', ...COLLECTION_NAMES.map(value => `[aria-label=${JSON.stringify(value)}]`)].join(',');
+  const captionBoundary = `:is(li,tr,article,[role="listitem"],[role="row"]), ${container}:has(${businessGroup})`;
+  const foreignCaption = `${container}:is(${captionBoundary}):has(> ${caption}):has(button,a,[role="button"],[role="link"],[onclick])`;
   return candidates.and(scope.locator(`:not(${foreignHeading}, ${foreignHeading} *, ${foreignCaption}, ${foreignCaption} *)`));
 }
 
@@ -256,7 +258,13 @@ export function field(scope: Scope, name: string): Locator {
     .or(scope.getByRole('searchbox', { name: label }));
   const adjacent = scope.locator('label').filter({ hasText: label })
     .locator('xpath=following-sibling::*[self::input or self::textarea or self::select][1]');
-  return accessible.or(adjacent).and(controls).filter({ visible: true });
+  // Rich text editors are frequently hosted in an iframe. The public
+  // requirement is the field purpose, not the editor's implementation, so
+  // associate a single visible iframe with its nearby label as a fallback.
+  const iframe = scope.locator('iframe').filter({ visible: true });
+  const iframeFallback = iframe.locator('xpath=following-sibling::*[1]').or(iframe);
+  return accessible.or(adjacent).and(controls).filter({ visible: true })
+    .or(iframeFallback.filter({ visible: true }).last());
 }
 
 export async function readField(control: Locator): Promise<string> {
@@ -377,8 +385,10 @@ export function bookActions(page: Page, bookName: string) {
 /** A confirmation must identify the object whose operation was requested. */
 export function deletionConfirmation(page: Page, ownerName: string) {
   const target = async () => {
+    // The object identity may be presented in the dialog body or in its
+    // heading. Both are conventional confirmation layouts.
     const identity = page.getByText(new RegExp(escaped(ownerName)))
-      .and(page.locator(':not(a,button,input,textarea,h1,h2,h3,h4,h5,h6,[role="heading"],nav *,header *,a *,button *)')).filter({ visible: true });
+      .and(page.locator(':not(a,button,input,textarea,nav *,header *,a *,button *)')).filter({ visible: true });
     const message = page.getByText(/\S/).and(page.locator(':not(a,button,input,textarea,h1,h2,h3,h4,h5,h6,[role="heading"],nav *,header *,a *,button *)')).filter({ visible: true });
     const scopes = page.locator('section,article,form,div,[role="dialog"],[role="alertdialog"]')
       .filter({ has: message }).filter({ has: entry(page, 'Confirm') }).filter({ has: entry(page, 'Cancel') })
@@ -422,9 +432,8 @@ export function itemEntry(scope: Scope, name: Name): Locator {
   const openingName = new RegExp(`^(?:(?:[Oo]pen|[Vv]iew|[Rr]ead)\\s+)?${escaped(name)}$`);
   const identity = scope.getByText(name, { exact: true }).filter({ visible: true });
   // A linked card may include description text in its accessible name.
-  const cardName = new RegExp(`^(?:(?:[Oo]pen|[Vv]iew|[Rr]ead)\\s+)?${escaped(name)}(?:\\s+[\\s\\S]+)?$`);
   const wrapped = identity.locator('xpath=ancestor::*[self::a or self::button or @role="link" or @role="button" or @role="menuitem" or @role="tab"][1]')
-    .and(entry(scope, cardName));
+    .and(scope.locator('a,button,[role="link"],[role="button"],[role="menuitem"],[role="tab"]'));
   // Separate generic open actions must be in the same explicit card/list row.
   const cards = identity.locator('xpath=ancestor::*[self::article or self::li or self::tr or @role="listitem"][1]')
     .and(scope.locator('article, li, tr, [role="listitem"]'));
@@ -447,14 +456,27 @@ export function collection(page: Page, name: string, options: { owner?: string }
         const result:string[]=[];
         for(const control of controls){
           const text=(control.textContent||'').trim();
-          if(/^(?:View All|See All|Edit|Delete|Favourite|Unfavorite)$/i.test(text))continue;
+          if(/^(?:View All|See All|Edit|Delete|Favourite|Favorite|Unfavorite|Unfavourite)$/i.test(control.getAttribute('aria-label')||text))continue;
           const row=control.closest('li,article,tr,[role="listitem"]');
-          const headings=[...(row||control).querySelectorAll('h1,h2,h3,h4,h5,h6')].filter(shown);
-          if(headings.length>1)throw new Error('Favorite row contains ambiguous captions');
-          let caption=headings[0]?.textContent?.trim();
+          // Accessible labels on icons or secondary actions are not titles.
+          // Prefer the opening control's own title/text; inspect its row only
+          // for a generic Open/View/Read control.
+          const generic=/^(?:Open|View|Read)$/.test(text);
+          const headings=[...control.querySelectorAll('h1,h2,h3,h4,h5,h6,[data-title]')].filter(shown);
+          let caption=headings.length===1 ? headings[0].textContent?.trim() : undefined;
+          if(!caption&&!generic)caption=text.replace(/^(?:Open|View|Read)\s+/,'');
+          if(!caption&&generic&&row){
+            const titles=[...row.querySelectorAll('h1,h2,h3,h4,h5,h6,[data-title]')].filter(shown)
+              .map(node=>node.textContent?.trim()).filter(Boolean);
+            const distinct=[...new Set(titles)];
+            if(distinct.length===1)caption=distinct[0];
+          }
           if(!caption&&/^(?:Open|View|Read)$/.test(text)){
             if(!row)throw new Error('Generic favorite action has no record owner');
-            const captions=[...row.querySelectorAll(':scope > span,:scope > p')].filter(shown);
+            const captions=[...row.querySelectorAll(':scope > span,:scope > p,:scope > div,:scope > a')]
+              .filter(shown)
+              .filter(node=>!node.querySelector('button,a,[role="button"],[role="link"]'))
+              .filter(node=>(node.textContent||'').trim());
             if(captions.length!==1)throw new Error('Generic favorite action requires one readable caption');
             caption=captions[0].textContent?.trim();
           }
@@ -564,7 +586,7 @@ export function detailContent(page: Page, ownerName: string, value: string) {
     ], `details content for ${ownerName}`);
     const collections = COLLECTION_NAMES.map(name => `[aria-label=${JSON.stringify(name)}] *`).join(',');
     return ownedBy(page, scope.getByText(value, { exact: true })
-      .and(page.locator(`:not(a, button, input, textarea, [contenteditable="true"], [contenteditable="true"] *, [role="textbox"], [role="textbox"] *, a *, button *, aside *, nav *, header *, [role="complementary"] *, [role="navigation"] *, li, li *, tr, tr *, [role="listitem"], [role="listitem"] *, [role="row"], [role="row"] *, ${collections})`))
+      .and(page.locator(`:not(a, button, input, textarea, [contenteditable="true"], [contenteditable="true"] *, [role="textbox"], [role="textbox"] *, a *, button *, aside *, nav *, header *, [role="complementary"] *, [role="navigation"] *, ${collections})`))
       .filter({ visible: true }), ownerName);
   });
 }

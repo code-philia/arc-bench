@@ -32,8 +32,8 @@ function tagEditors(page: Page) {
   const flat = page.getByLabel(/^(?:tags|shelf tags|book tags|tag1,\s*tag2)$/i)
     .or(page.getByPlaceholder(/^tag1,\s*tag2$/i))
     .and(editable).filter({ visible: true });
-  const names = page.getByLabel(/^tag name$/i)
-    .or(page.getByPlaceholder(/^tag name$/i))
+  const names = page.getByLabel(/^(?:tag name|tag\s+\d+)$/i)
+    .or(page.getByPlaceholder(/^(?:tag name|tag\s+\d+)$/i))
     .and(editable).filter({ visible: true });
   return { flat, names };
 }

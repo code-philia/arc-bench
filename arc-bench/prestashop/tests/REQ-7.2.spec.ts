@@ -1,6 +1,6 @@
 // requirement: REQ-7.2
 import { test, expect } from '@playwright/test';
-import { home, signedInNav, action, region, loginExisting, loginEmail, account, field, inputForm, feedback } from './helpers';
+import { home, signedInNav, action, region, loginExisting, loginEmail, account, field, inputForm, profileUpdateFeedback } from './helpers';
 import { customerInput } from './fixtures/data';
 
 test("REQ-7.2: Save email then password", async ({ page }) => {
@@ -14,7 +14,7 @@ test("REQ-7.2: Save email then password", async ({ page }) => {
   await field(form, 'Current password').fill(customer.password);
   await field(form, 'Email').fill(next.email);
   await action(form, 'Save').click();
-  const saved = feedback(page, 'Profile update', /saved|updated/i);
+  const saved = profileUpdateFeedback(page);
   await expect(saved).toBeVisible();
   await expect(field(form, 'Email')).toHaveValue(next.email);
   await field(form, 'Current password').fill(customer.password);

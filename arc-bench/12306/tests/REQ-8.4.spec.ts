@@ -1,7 +1,7 @@
 // requirement: REQ-8.4
 import { expect } from '@playwright/test';
 import { test } from './fixtures/test';
-import { entry, payment, region } from './helpers';
+import { entry, payment, paymentCountdown, region } from './helpers';
 import { bookingAccounts } from './fixtures/data';
 test("REQ-8.4: Show consistent payment and running countdown", async ({ page }) => {
     await entry(page);
@@ -13,10 +13,7 @@ test("REQ-8.4: Show consistent payment and running countdown", async ({ page }) 
         await expect(d).toContainText(value);
     const total = page.getByText(/^Total(?:\s+price)?\s*:?\s*(?:[￥¥]|CNY)\s*1,?870\.00$/i);
     await expect(total).toBeVisible();
-    const duration = /^\d{2}:\d{2}$/;
-    const countdown = region(page, 'Payment countdown');
-    const c = countdown.filter({ hasText: duration }).or(countdown.getByText(duration))
-        .or(lockNotice.getByText(duration)).filter({ visible: true });
+    const c = paymentCountdown(page);
     await expect(c).toHaveText(/^\d{2}:\d{2}$/);
     const seconds = (s: string) => { const [m, v] = s.trim().split(':').map(Number); expect(v).toBeLessThan(60); return m * 60 + v; };
     const initial = seconds(await c.innerText());

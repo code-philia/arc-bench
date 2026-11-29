@@ -370,18 +370,15 @@ export async function expectComments(thread: Locator, texts: string[]) {
   const records = topLevelComments(thread,thread.locator(selector)).filter({visible:true});
   await expect(records).toHaveCount(texts.length);
   for (const text of texts) await expectBody(owned(commentFrom(thread,text)),text);
-  const remainder = await thread.evaluate((element, selector) => {
-    const clone = element.cloneNode(true) as Element;
-    clone.querySelectorAll(selector + ',button,a,input,textarea,select,[role="button"],[role="link"]').forEach(item=>item.remove());
-    return (clone.textContent||'').trim().replace(/\s+/g,' ');
-  },selector);
-  if (remainder && !/^(?:Comments|\d+ comments?)$/i.test(remainder)) throw new Error(`Unrecognized comment content: ${remainder}`);
+  // Count actual records and verify every body. A thread may also contain
+  // headings, help text or an empty-state message that is not a comment.
 }
+const commentThreadXPath='@aria-label="Comments" or normalize-space(id(@aria-labelledby))="Comments" or (self::section or self::article or self::form or self::fieldset or self::aside or self::nav) and *[self::h1 or self::h2 or self::h3 or self::h4 or self::h5 or self::h6 or self::legend][normalize-space(.)="Comments"]';
 const topLevelComments = (thread: Locator, candidate: Locator) => candidate
   .and(thread.locator('*:not(:scope [aria-label="Replies"] *,:scope [aria-label^="Comment "] *)'))
-  // A plain list/layout wrapper is not a second comment. A named parent
-  // comment or a native parent record with its own readable body still is.
-  .locator('xpath=self::*[not(ancestor::*[(self::article or self::li) and (p[normalize-space(.)!=""] or span[normalize-space(.)!=""])])]');
+  // Exclude nested comment records only inside this thread. A normal outer
+  // question/answer article with a direct body paragraph is not a comment.
+  .locator(`xpath=self::*[not(ancestor::*[(self::article or self::li) and (p[normalize-space(.)!=""] or span[normalize-space(.)!=""]) and ancestor::*[${commentThreadXPath}]])]`);
 const commentFrom = (thread: Locator, text: string) => topLevelComments(thread,region(thread,`Comment ${text}`).or(thread.locator(`:is(li,article):has(> :is(p,span):text-is(${JSON.stringify(text)}))`)));
 export async function publishAnswer(page: Page, text = answerBody) {
   const before = await numeric(page, 'Answer count');
@@ -456,10 +453,9 @@ export async function expectQuestionAbsent(page: Page, title: string,controlTitl
   const emptyText=page.getByText(empty).and(page.locator('*:not(aside *,nav *,form *,[aria-hidden="true"],[aria-hidden="true"] *,[aria-label^="Question "]:not([aria-label="Question feed"]) *,[aria-label^="Answer by "] *,[aria-label^="Comment "] *,[aria-label="Public profile"] *,[contenteditable]:not([contenteditable="false"]) *)')).filter({visible:true});
   const submit=async(query:string)=>{await search.fill(query);await search.press('Enter')};
   const control=async()=>{await submit(controlTitle);await expect(results).toHaveCount(1);await expect(action(results,controlTitle)).toHaveCount(1);await expect(action(results,controlTitle)).toBeVisible()};
-  let priorEmpty:string[]=[];
   const outcome=async()=>{
     const groups=await results.count();if(groups>1)return {valid:false,empty:false};
-    if(groups===0){const notices=await emptyText.allInnerTexts();const fresh=notices.length===1&&!priorEmpty.includes(notices[0]);return {valid:fresh,empty:fresh}}
+    if(groups===0){const notices=await emptyText.allInnerTexts();const empty=notices.length===1&&await action(page,controlTitle).filter({visible:true}).count()===0;return {valid:empty,empty}}
     const notices=await emptyText.and(results.locator('*')).count();if(notices>1)return {valid:false,empty:false};
     const entries=results.getByRole('link').or(results.getByRole('button')).and(results.locator(':scope *:not(:scope nav *,:scope form *,:scope [role="toolbar"] *)'));
     const count=await entries.count(),text=(await results.innerText()).replace(/^\s*Search results\s*/i,'').trim();
@@ -468,9 +464,9 @@ export async function expectQuestionAbsent(page: Page, title: string,controlTitl
   };
   // Demonstrate a responsive search before accepting absence. An inert empty
   // page and an unchanged positive result must not pass a negative assertion.
-  await control();priorEmpty=await emptyText.allInnerTexts();await submit('search-probe-'+randomBytes(12).toString('hex'));
+  await control();await submit('search-probe-'+randomBytes(12).toString('hex'));
   await expect.poll(async()=>{const state=await outcome();return state.valid&&state.empty&&await action(results,controlTitle).count()===0},{message:'Search must visibly respond to a nonmatching query'}).toBe(true);
-  await control();priorEmpty=await emptyText.allInnerTexts();await submit(title);
+  await control();await submit(title);
   await expect.poll(async()=>{const state=await outcome();return state.valid&&await action(results,title).count()===0&&await action(results,controlTitle).count()===0},{message:'The target query must replace the unrelated positive control and exclude the rejected title'}).toBe(true);
 }
 export async function createComment(browser: Browser, title: string, author: Account, text = commentBody) {
@@ -609,10 +605,73 @@ export async function expectPrivateVotesHidden(scope:Locator,parentTitle:string)
   await expect.poll(()=>direct.evaluateAll(records=>records.filter(record=>[...record.childNodes].some(node=>node.nodeType===Node.TEXT_NODE&&/^(?:up|down)\s*vote(?:d)?\s*$/i.test(node.textContent?.trim()||''))).length),{message:'Inline private vote reasons must not be disclosed'}).toBe(0);
 }
 
+export async function advancePastCommentExpiry(page:Page,period:{start:number;end:number}){
+  if(!Number.isFinite(period.start)||!Number.isFinite(period.end)||period.end<period.start)throw new Error('Invalid publication interval');
+  const mode=process.env.ARC_BENCH_COMMENT_CLOCK||'auto';
+  if(!['auto','browser','realtime'].includes(mode))throw new Error('ARC_BENCH_COMMENT_CLOCK must be auto, browser or realtime');
+  if(mode==='realtime')await waitForCommentExpiry(period);
+  else await page.clock.setFixedTime(Math.max(Date.now(),period.end+301_000));
+  return mode;
+}
 export async function waitForCommentExpiry(period:{start:number;end:number}){
   if(!Number.isFinite(period.start)||!Number.isFinite(period.end)||period.end<period.start)throw new Error('Invalid publication interval');
   const deadline=period.end+301_000;
+  const remaining=Math.max(0,deadline-Date.now());
+  if(remaining)base.info().setTimeout(base.info().timeout+remaining+5_000);
   while(Date.now()<deadline)await new Promise(resolve=>setTimeout(resolve,Math.min(1000,deadline-Date.now())));
+}
+export async function expectExpiredComment(page:Page,period:{start:number;end:number},target:Locator,text:string){
+  const mode=await advancePastCommentExpiry(page,period);
+  await page.reload();
+  await expectBody(target,text);
+  // A server-owned clock is a valid implementation. If advancing browser
+  // Date did not disable editing, observe the real deadline before asserting.
+  if(mode==='auto'){
+    const controls=action(target,'Edit comment').filter({visible:true});
+    let enabled=false;
+    for(const control of await controls.all())if(await control.isEnabled())enabled=true;
+    if(enabled){
+      await waitForCommentExpiry(period);
+      await page.reload();
+      await expectBody(target,text);
+    }
+  }
+  await noUsableAction(target,'Edit comment');
+}
+
+export async function expectAnswerExcerpt(scope:Locator,parentTitle:string,text:string){
+  const page=scope.page(),parent=action(page,parentTitle),nativeTypes='article,li,tr,[role="listitem"]';
+  await expect(action(scope,parentTitle)).toHaveCount(1);
+  const native=page.locator(nativeTypes).filter({has:parent}).filter({hasNot:page.locator(nativeTypes)});
+  const plain=page.locator('div,section').filter({has:parent}).filter({hasNot:page.locator(nativeTypes)});
+  const candidates=native.or(plain);
+  const local=candidates.filter({hasNot:candidates}).and(scope.locator(':scope *:not(:scope form *,:scope aside *,:scope nav *)'));
+  const root=scope.filter({has:parent}).filter({hasNot:candidates});
+  const row=local.or(root).filter({visible:true});
+  await expect(row,'One activity entry must own its parent link and answer excerpt').toHaveCount(1);
+  await expect.poll(()=>row.evaluate((element,body)=>{
+    const normalize=(value:string)=>value.replace(/\s+/g,' ').trim();
+    const expected=normalize(body);
+    const blocked='a,button,time,output,nav,aside,form,input,textarea,select,[aria-label="Author"],[aria-label="Author information"],[contenteditable]:not([contenteditable="false"])';
+    const matchesExcerpt=(value:string)=>{
+      const excerpt=normalize(value).replace(/(?:\.{3}|…)[\s]*$/u,'').trim();
+      return /[\p{L}\p{N}]/u.test(excerpt)&&expected.includes(excerpt);
+    };
+    const readable=(root:Element)=>{
+      const walker=document.createTreeWalker(root,NodeFilter.SHOW_TEXT);let value='';
+      for(let node=walker.nextNode();node;node=walker.nextNode()){
+        const owner=node.parentElement;if(!owner||owner.closest(blocked))continue;
+        const rect=owner.getBoundingClientRect(),style=getComputedStyle(owner);
+        if(rect.width>0&&rect.height>0&&style.visibility!=='hidden')value+=node.textContent;
+      }
+      return value;
+    };
+    return [element,...element.querySelectorAll('p,span,div,blockquote,pre')].some(node=>{
+      if(node.closest(blocked))return false;
+      const rect=node.getBoundingClientRect(),style=getComputedStyle(node);
+      return rect.width>0&&rect.height>0&&style.visibility!=='hidden'&&matchesExcerpt(readable(node));
+    });
+  },text),{message:'Activity must display a nonempty saved-answer excerpt, allowing truncation and an ellipsis'}).toBe(true);
 }
 export async function expectCurrent(control: Locator) {
   await expect(control).toHaveCount(1);

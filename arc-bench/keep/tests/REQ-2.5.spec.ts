@@ -1,5 +1,5 @@
 // requirement: REQ-2.5
-import { test, expect, action, note, section, panel, openHome, navigate, createNote, deleteNote, expectNote } from './helpers';
+import { test, expect, action, note, section, panel, openHome, navigate, createNote, deleteNote, expectNote, deletedNoteTitles, expectNotesAbsent } from './helpers';
 import { noteInput } from './fixtures/data';
 
 test('REQ-2.5: Keep a deleted note in Trash after reload', async ({ page }) => {
@@ -42,19 +42,16 @@ test('REQ-2.5: Empty Trash without deleting active notes', async ({ page }) => {
   await navigate(page, 'Trash');
   await expectNote(page, deletedA, input.body('Discard A'));
   await expectNote(page, deletedB, input.body('Discard B'));
+  const deletedTitles = [...new Set([deletedA, deletedB, ...await deletedNoteTitles(page)])];
   await action(page, 'Empty Trash').click();
   // Confirmation is explicitly optional; observe either public outcome.
   const confirmation = panel(page, 'Empty Trash');
-  const deleted = section(page, 'Deleted notes');
-  const entries = deleted.locator('article, li, tr:has(td), [role="region"], [role="group"], [role="listitem"], [role="row"]:has([role="cell"])')
-    .filter({ visible: true });
-  await expect.poll(async () => await confirmation.isVisible() || await entries.count() === 0).toBe(true);
+  await expect.poll(async () => await confirmation.isVisible()
+    || (await Promise.all(deletedTitles.map(title => note(page, title).isVisible()))).every(visible => !visible)).toBe(true);
   if (await confirmation.isVisible()) await action(confirmation, 'Empty Trash').click();
-  await expect(deleted).toBeVisible();
-  await expect(entries).toHaveCount(0);
+  await expectNotesAbsent(page, deletedTitles);
   await page.reload();
-  await expect(deleted).toBeVisible();
-  await expect(entries).toHaveCount(0);
+  await expectNotesAbsent(page, deletedTitles);
   await navigate(page, 'Notes');
   await expectNote(page, active, input.body('Keep active content'));
   await expect(note(page, deletedA)).toBeHidden();

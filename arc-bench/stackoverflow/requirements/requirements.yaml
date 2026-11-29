@@ -22,7 +22,7 @@ children:
     name: Open the populated community
     description:
       text: |-
-        Opening the application displays a banner with Stack Overflow identity, "Search", "Products", Log in, and Sign up. "Main navigation" provides Home, Questions, Tags, and Users. The question feed displays Ask Question, Newest and Active ordering controls, and summaries containing titles, tags, votes, answers, and views. Linked editorial and network content appears in "The Overflow Blog", "Featured on Meta" and "Hot Network Questions". Desktop arrangement follows the shared community layout; the homepage reference depicts a signed-in state, not this anonymous state.
+        Opening the application displays a banner with Stack Overflow identity, "Search", "Products", Log in, and Sign up. "Main navigation" provides Home, Questions, Tags, and Users. The question feed is a container with the exact accessible name "Question feed" (for example, a section with aria-label="Question feed") on both anonymous and signed-in pages, including the homepage returned after login. It displays Ask Question, Newest and Active ordering controls, and summaries containing titles, tags, votes, answers, and views. Linked editorial and network content appears in "The Overflow Blog", "Featured on Meta" and "Hot Network Questions". Desktop arrangement follows the shared community layout; the homepage reference depicts a signed-in state, not this anonymous state.
     scenarios:
     - id: SCN-REQ-1.1-01
       name: Show the anonymous homepage

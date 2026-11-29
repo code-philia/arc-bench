@@ -23,8 +23,10 @@ export function heading(surface: Surface, name: string | RegExp) {
 export function region(surface: Surface, name: string) {
     const scope = 'page' in surface ? surface : surface.locator('html');
     const page = scope.page();
-    const named = page.getByRole('region', { name, exact: true }).filter({ visible: true });
-    const title = heading(page, new RegExp(`^${escape(name)}:?$`, 'i'));
+    const names = name === 'Ticket search' ? ['Ticket search', 'Find your train'] : [name];
+    const identity = new RegExp(`^(?:${names.map(escape).join('|')}):?$`, 'i');
+    const named = page.getByRole('region', { name: identity }).filter({ visible: true });
+    const title = heading(page, identity);
     const titled = page.locator('section, aside, fieldset').filter({ has: title, visible: true });
     // Recheck the priority on every locator evaluation so it follows page updates.
     const fallback = scope.filter({ hasNot: named }).locator(titled).filter({ hasNot: titled });
