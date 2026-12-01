@@ -82,7 +82,7 @@ function renderCatalog() {
     tag('section', { class: 'catalog-intro' },
       tag('div', {},
         tag('h1', {}, 'Application benchmarks'),
-        text('lede', 'Explore the requirements, connect your implementation, and run its end-to-end tests.')),
+        text('lede', external('https://github.com/code-philia/arc-bench.git', 'https://github.com/code-philia/arc-bench.git'))),
       metrics),
     ...catalog.errors.map(error => text('notice error', error)),
     tag('section', { 'aria-labelledby': 'apps-heading' },
