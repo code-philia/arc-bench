@@ -121,6 +121,12 @@ To view the HTML report after a run:
 npm run test:e2e:report
 ```
 
+## Optional WebUI
+
+Use the local WebUI to browse requirements and reference images, connect a
+running application, and inspect Playwright results by requirement.
+See the [WebUI setup guide](webui/README.md).
+
 ## Reference
 
 ```bibtex

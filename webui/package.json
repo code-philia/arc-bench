@@ -1,0 +1,14 @@
+{
+  "name": "arc-bench-webui",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "start": "node server.cjs"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "dependencies": {
+    "yaml": "2.9.1"
+  }
+}
