@@ -7,7 +7,7 @@ test("REQ-1.1: Discover homepage", async ({ page }) => {
   for (const name of ['Logo', 'CLOTHES', 'Sign in', 'Cart']) await expect(action(nav(page), name)).toBeVisible();
   await expect(field(nav(page), 'Search')).toBeVisible();
   await expect(selectField(nav(page), 'Language')).toBeVisible();
-  await expect(action(nav(page), 'Cart')).toContainText('0');
+  await expect(action(nav(page), 'Cart')).toContainText(/(?<![\d.,+\-−])0(?![\d.,])/, { useInnerText: true });
   for (const name of ['Carousel', 'Popular Products', 'Promotions', 'Newsletter']) await expect(region(page, name)).toBeVisible();
   await expect(page.getByRole('heading', { name: 'Popular Products', exact: true })).toBeVisible();
   await expect(action(region(page, 'Popular Products'), DETAIL)).toBeVisible();

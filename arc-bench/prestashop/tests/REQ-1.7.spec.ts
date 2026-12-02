@@ -12,5 +12,5 @@ test("REQ-1.7: Preview popular product without leaving home", async ({ page }) =
   await expectMoney(region(preview, 'Sale price'), 24);
   await action(preview, 'Close').click(); await expect(preview).toHaveCount(0);
   await expect(page.getByRole('heading', { name: 'Popular Products', exact: true })).toBeVisible();
-  await expect(action(nav(page), 'Cart')).toContainText('0');
+  await expect(action(nav(page), 'Cart')).toContainText(/(?<![\d.,+\-−])0(?![\d.,])/, { useInnerText: true });
 });

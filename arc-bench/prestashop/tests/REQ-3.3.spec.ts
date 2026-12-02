@@ -5,7 +5,7 @@ import { home, nav, action, region, openProduct, expectMoney, cartHeading, cartR
 test("REQ-3.3: Add default product", async ({ page }) => {
   await home(page); await openProduct(page, CART); await expect(field(page, 'Quantity')).toHaveValue('1');
   await action(page, 'Add to cart').click(); await expect(success(page)).toBeVisible(); await expect(success(page)).toContainText(CART);
-  await expect(action(nav(page), 'Cart')).toContainText('1');
+  await expect(action(nav(page), 'Cart')).toContainText(/(?<![\d.,+\-−])1(?![\d.,])/, { useInnerText: true });
 });
 
 test("REQ-3.3: Continue on same product", async ({ page }) => {
