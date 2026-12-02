@@ -384,9 +384,12 @@ export async function slideIdentity(page: Page) {
   return createHash('sha256').update(await active.screenshot({ animations: 'disabled' })).digest('hex');
 }
 export function monetaryValue(text: string): number {
-  const numbers = text.match(/-?\d+(?:\.\d+)?/g);
+  // Currency markers may separate a sign from its digits, as in -$24.00.
+  // Replace markers with spaces so distinct numbers cannot be joined together.
+  const normalized = text.replace(/USD|\$/gi, ' ').replace(/\u2212/g, '-');
+  const numbers = normalized.match(/[+-]?\s*\d+(?:\.\d+)?/g);
   if (!numbers || numbers.length !== 1) throw new Error(`Expected one monetary amount, received ${JSON.stringify(text)}`);
-  return Number(numbers[0]);
+  return Number(numbers[0].replace(/\s/g, ''));
 }
 export async function expectMoney(scope: Locator, amount: number) {
   await expect(scope).toBeVisible();
