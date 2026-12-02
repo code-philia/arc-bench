@@ -19,6 +19,9 @@ test('REQ-2.6: Archive a note into its separate list', async ({ page }) => {
   await page.reload();
   await expect(note(page, title)).toBeHidden();
   await expectNote(page, active, input.body('Stay active'));
+  await navigate(page, 'Archived');
+  await expectNote(section(page, 'Archived notes'), title, input.body('Trip itinerary'));
+  await expect(note(page, active)).toBeHidden();
 });
 
 test('REQ-2.6: Undo archiving', async ({ page }) => {
@@ -32,6 +35,10 @@ test('REQ-2.6: Undo archiving', async ({ page }) => {
   await expectNote(page, title, input.body('Return this itinerary'));
   await navigate(page, 'Archived');
   await expect(note(page, title)).toBeHidden();
+  await page.reload();
+  await expect(note(page, title)).toBeHidden();
+  await navigate(page, 'Notes');
+  await expectNote(page, title, input.body('Return this itinerary'));
 });
 
 test('REQ-2.6: Unarchive the selected note', async ({ page }) => {
@@ -54,4 +61,7 @@ test('REQ-2.6: Unarchive the selected note', async ({ page }) => {
   await page.reload();
   await expectNote(page, title, input.body('Selected itinerary'));
   await expect(note(page, other)).toBeHidden();
+  await navigate(page, 'Archived');
+  await expectNote(section(page, 'Archived notes'), other, input.body('Other itinerary'));
+  await expect(note(page, title)).toBeHidden();
 });
