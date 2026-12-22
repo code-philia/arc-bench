@@ -1,15 +1,28 @@
-import { test, expect, login, openQuestion, action, field, post, comment, noUsableAction } from './helpers';
+import {test, expect, login, openQuestion, action, field, post, comment, noUsableAction, createQuestion, createComment, expectField, expectBody, expectExpiredComment } from './helpers';
 import { commentBody } from './fixtures/data';
 
 // requirement: REQ-5.4
 
 test('REQ-5.4: Save comment within five minutes', async ({ page, browser }, info) => {
-  await login(page,'comment_edit_user'); await openQuestion(page,'SO Comment Edit Question');
+  const title=await createQuestion(browser,info,'question_creator','SO Comment Edit Question');
+  const period=await createComment(browser,title,'comment_edit_user');
+  await login(page,'comment_edit_user'); await openQuestion(page,title);
   const original=comment(post(page));
-  await action(original,'Edit').click();
-  await expect(field(original,'Comment')).toHaveValue(commentBody);
+  await action(original,'Edit comment').click();
+  await expectField(field(original,'Comment'),commentBody);
   await field(original,'Comment').fill('Can you share a minimal retry example?');
   await field(original,'Comment').press('Enter');
   await expect(comment(post(page),'Can you share a minimal retry example?')).toContainText(/edited/i);
+  await expectBody(comment(post(page),'Can you share a minimal retry example?'),'Can you share a minimal retry example?');
   await expect(comment(post(page))).toHaveCount(0);
+  await page.reload();
+  await expectBody(comment(post(page),'Can you share a minimal retry example?'),'Can you share a minimal retry example?');
+  await expect(comment(post(page),'Can you share a minimal retry example?')).toContainText(/edited/i);
+  await expect(comment(post(page))).toHaveCount(0);
+  await expect(action(comment(post(page),'Can you share a minimal retry example?'),'Edit comment')).toBeEnabled();
+  // Use the latest possible publication time, then observe after expiry.
+  await expectExpiredComment(page,period,comment(post(page),'Can you share a minimal retry example?'),'Can you share a minimal retry example?');
+  await page.reload();
+  await noUsableAction(comment(post(page),'Can you share a minimal retry example?'),'Edit comment');
+  await expectBody(comment(post(page),'Can you share a minimal retry example?'),'Can you share a minimal retry example?');
 });
