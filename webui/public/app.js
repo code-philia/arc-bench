@@ -62,15 +62,14 @@ function discover(appId) {
 function renderCatalog() {
   document.title = 'ARC-Bench · Applications';
   const status = tag('p', { class: 'reset-status muted', role: 'status' });
-  const reset = button('Reset demo', 'secondary', async () => {
+  const reset = button('Clear history', 'secondary', async () => {
     reset.disabled = true;
-    status.textContent = 'Resetting…';
+    status.textContent = '';
     try {
       await api('/api/reset-demo', {});
       for (const key of Object.keys(sessionStorage)) {
         if (key.startsWith('target:')) sessionStorage.removeItem(key);
       }
-      status.textContent = 'Ready for a new demo. Run history and saved URLs cleared.';
     } catch (error) {
       status.textContent = error.message;
     } finally {

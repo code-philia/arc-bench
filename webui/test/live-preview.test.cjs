@@ -146,8 +146,9 @@ test('the running preview follows a Playwright click in the test browser', { tim
   assert.equal(await page.locator('.live-image canvas').evaluate(canvas => canvas.width), 0);
   assert.ok(await page.isHidden('#target-preview'));
   await page.click('#catalog-link');
-  await page.getByRole('button', { name: 'Reset demo' }).click();
-  await page.getByText(/Ready for a new demo/).waitFor();
+  await page.getByRole('button', { name: 'Clear history' }).click();
+  await page.waitForSelector('button:enabled:has-text("Clear history")');
+  assert.equal(await page.locator('.reset-status').textContent(), '');
   const archive = path.join(root, 'webui', '.data', 'archive');
   assert.equal(fs.readdirSync(path.join(archive, fs.readdirSync(archive)[0])).length, 2);
   await page.click('.app-card');
