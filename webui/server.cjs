@@ -119,6 +119,15 @@ async function route(request, response) {
         ...app.summary, root: app.root, images: Object.fromEntries(app.images),
       });
     }
+    if (parts[0] === 'api' && parts[1] === 'runs' && parts.length === 4 && parts[3] === 'steps') {
+      const steps = runs.readSteps(parts[2], url.searchParams.get('test'));
+      return steps ? json(response, 200, steps) : error(response, 404, 'Test not found.');
+    }
+    if (parts[0] === 'api' && parts[1] === 'runs' && parts.length === 4 && parts[3] === 'preview') {
+      const preview = runs.readPreview(parts[2]);
+      if (!preview) return response.writeHead(204).end();
+      return preview.subscribe(response);
+    }
     if (parts[0] === 'api' && parts[1] === 'runs' && parts.length === 3) {
       const run = runs.readRun(parts[2]);
       return run ? json(response, 200, run) : error(response, 404, 'Run not found.');
@@ -145,6 +154,10 @@ async function route(request, response) {
     }
   }
 
+  if (request.method === 'POST' && url.pathname === '/api/reset-demo') {
+    if (!runs.archiveHistory()) return error(response, 409, 'Finish or stop the active run before resetting.');
+    return json(response, 200, { ok: true });
+  }
   if (request.method === 'POST' && url.pathname === '/api/runs') {
     let input;
     let target;

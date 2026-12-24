@@ -61,6 +61,22 @@ function discover(appId) {
 
 function renderCatalog() {
   document.title = 'ARC-Bench · Applications';
+  const status = tag('p', { class: 'reset-status muted', role: 'status' });
+  const reset = button('Clear history', 'secondary', async () => {
+    reset.disabled = true;
+    status.textContent = '';
+    try {
+      await api('/api/reset-demo', {});
+      for (const key of Object.keys(sessionStorage)) {
+        if (key.startsWith('target:')) sessionStorage.removeItem(key);
+      }
+    } catch (error) {
+      status.textContent = error.message;
+    } finally {
+      reset.disabled = false;
+    }
+  });
+  reset.title = 'Archive all WebUI run history and clear saved application URLs in this tab';
   const metrics = tag('dl', { class: 'catalog-metrics' },
     ...[
       [catalog.apps.length, 'Applications'],
@@ -86,7 +102,9 @@ function renderCatalog() {
       metrics),
     ...catalog.errors.map(error => text('notice error', error)),
     tag('section', { 'aria-labelledby': 'apps-heading' },
-      tag('h2', { id: 'apps-heading', class: 'section-title' }, 'Choose an application'), grid));
+      tag('div', { class: 'catalog-heading' },
+        tag('h2', { id: 'apps-heading', class: 'section-title' }, 'Choose an application'), reset),
+      status, grid));
   page.className = 'page catalog';
 
   async function fillCounts() {
@@ -128,6 +146,8 @@ function badge(status) {
 }
 
 function setNode(view, id) {
+  view.pinnedTest = null;
+  view.timelineMode = false;
   view.selected = view.nodes.get(id) ?? view.app.root;
   for (let node = view.selected; view.parents.has(node.id);) {
     node = view.parents.get(node.id);
@@ -135,8 +155,45 @@ function setNode(view, id) {
   }
   view.focusTest = null;
   renderTree(view);
+  if (!view.tree.querySelector('.selected') && view.search.value) {
+    view.search.value = '';
+    renderTree(view);
+  }
+  const current = view.tree.querySelector('.selected');
+  if (current) {
+    const bounds = view.tree.getBoundingClientRect();
+    const item = current.getBoundingClientRect();
+    if (item.top < bounds.top || item.bottom > bounds.bottom) {
+      view.tree.scrollTop += item.top - bounds.top - (bounds.height - item.height) / 2;
+    }
+  }
   renderDetail(view);
   renderControls(view);
+}
+
+function requirementPath(view) {
+  const path = [];
+  for (let node = view.selected; node; node = view.parents.get(node.id)) path.unshift(node);
+  const previous = history.state?.fromRequirement;
+  const parent = view.parents.get(view.selected.id);
+  const back = previous && view.nodes.has(previous)
+    ? button('← Back', 'path-back', () => history.back())
+    : tag('a', { class: 'path-back', href: parent ? appHash(view.app.id, parent.id) : '#catalog' },
+      parent ? '← Back' : '← All apps');
+  back.title = view.nodes.get(previous)?.name ?? parent?.name ?? 'All applications';
+  return tag('nav', { class: 'requirement-path', 'aria-label': 'Requirement path' }, back,
+    tag('div', {}, ...path.map(node => {
+      const name = node === view.app.root ? 'Overview' : node.id;
+      return node === view.selected
+        ? tag('strong', { 'aria-current': 'page' }, name)
+        : tag('a', { href: appHash(view.app.id, node.id), title: node.name }, name);
+    })));
+}
+
+function visitRequirement(view, hash, up = false) {
+  history.replaceState({ ...history.state, detailTop: view.detail.scrollTop }, '', location.href);
+  history.pushState(up ? {} : { fromRequirement: view.selected.id }, '', hash);
+  void navigate();
 }
 
 function scopedIds(node) {
@@ -150,28 +207,44 @@ function scopedTests(view) {
 }
 
 function renderTree(view) {
+  const totals = new Map();
+  const counts = new Map();
+  for (const test of view.tests ?? []) {
+    totals.set(test.requirementId, (totals.get(test.requirementId) ?? 0) + 1);
+  }
+  for (const test of view.run?.tests ?? []) {
+    const id = test.requirementId;
+    if (!counts.has(id)) counts.set(id, []);
+    counts.get(id).push(test);
+  }
   const query = view.search.value.trim().toLowerCase();
   const matching = new Map();
-  function row(node) {
-    const children = node.children.map(row).filter(Boolean);
+  function row(node, depth = 0) {
+    const children = node.children.map(child => row(child, depth + 1)).filter(Boolean);
     if (query && !`${node.id} ${node.name}`.toLowerCase().includes(query) && !children.length) return null;
     const selected = node.id === view.selected.id;
-    const results = view.run?.tests.filter(test => test.requirementId === node.id) ?? [];
-    const executed = results.filter(test => ['passed', 'failed', 'skipped'].includes(test.status));
-    const failed = executed.some(test => test.status === 'failed');
-    const passed = executed.filter(test => test.status === 'passed').length;
-    const allPassed = passed === results.length;
-    const mark = executed.length ? tag('span', {
+    const ids = scopedIds(node);
+    const results = ids.flatMap(id => counts.get(id) ?? []);
+    const total = ids.reduce((sum, id) => sum + (totals.get(id) ?? 0), 0);
+    const failed = results.some(test => test.status === 'failed');
+    const passed = results.filter(test => test.status === 'passed').length;
+    const partial = view.tests && results.length < total;
+    const allPassed = results.length && !partial && passed === results.length;
+    const symbol = failed ? '✕ ' : allPassed ? '✓ ' : results.some(t => t.status === 'running') ? '◌ ' : '';
+    const title = results.length
+      ? `${passed} passed out of ${results.length} selected${partial ? ' · ' + total + ' linked in total' : ''}`
+      : total ? (view.run ? 'Outside this run' : 'Not run') : 'No linked tests';
+    const mark = results.length || view.tests ? tag('span', {
       class: `tree-result ${failed ? 'failed' : allPassed ? 'passed' : ''}`,
-      title: `${passed} passed out of ${results.length} selected`,
-    }, `${failed ? '✕ ' : allPassed ? '✓ ' : ''}${passed}/${results.length}`) : null;
+      title, 'aria-label': title,
+    }, results.length ? `${symbol}${passed}/${results.length}${partial ? ' partial' : ''}` : total ? '○' : '—') : null;
     const label = tag('a', {
       class: `tree-link${selected ? ' selected' : ''}`,
       href: appHash(view.app.id, node.id),
       'aria-current': selected ? 'page' : null,
-    }, tag('span', { class: 'tree-name' },
-      tag('span', { class: 'tree-id' }, node.id === 'ROOT' ? 'Overview' : node.id),
-      tag('span', {}, node.name)), mark);
+    }, tag('span', { class: 'tree-meta' },
+      tag('span', { class: 'tree-id' }, depth ? node.id : 'Overview'), mark),
+      depth ? tag('span', { class: 'tree-name' }, node.name) : null);
     const open = Boolean(query) || view.expanded.has(node.id);
     const toggle = children.length ? tag('button', {
       type: 'button', class: 'tree-toggle', 'aria-expanded': String(open),
@@ -187,7 +260,8 @@ function renderTree(view) {
     }, open ? '▾' : '▸') : tag('span', { class: 'tree-spacer' });
     const branch = children.length ? tag('ul', { class: 'tree-list', hidden: !open }, ...children) : null;
     matching.set(node.id, branch);
-    return tag('li', {}, tag('div', { class: 'tree-row' }, toggle, label), branch);
+    const level = depth === 0 ? 'tree-root' : depth === 1 ? 'tree-section' : children.length ? 'tree-group' : 'tree-leaf';
+    return tag('li', { class: level }, tag('div', { class: 'tree-row' }, toggle, label), branch);
   }
   const root = row(view.app.root);
   view.tree.replaceChildren(root ? tag('ul', { class: 'tree-list root-list' }, root) : text('empty', 'No matching requirements.'));
@@ -229,9 +303,162 @@ function fileUrl(file) {
   return file.split('/').map(encodeURIComponent).join('/');
 }
 
+function assessment(view) {
+  const ids = new Set(scopedIds(view.selected));
+  const nodes = [...ids].map(id => view.nodes.get(id));
+  const scenarios = nodes.flatMap(node => node.scenarios);
+  const tests = view.tests?.filter(test => ids.has(test.requirementId));
+  const images = new Set(nodes.flatMap(node => node.references.map(image => image.id)));
+  const results = view.run?.tests.filter(test => ids.has(test.requirementId));
+  const metric = (value, label) => tag('div', {}, tag('strong', {}, String(value)), tag('span', {}, label));
+  const linked = new Set(tests?.map(test => test.scenarioId).filter(Boolean));
+  const missing = scenarios.filter(s => !linked.has(s.id)).length;
+  const topics = [...view.selected.scenarios, ...view.selected.children].map(item => item.name);
+  const focus = topics.length ? topics : (tests ?? []).map(test => test.title);
+  const stats = results?.length
+    ? [results.length + ' selected', ...['passed', 'failed', 'skipped', 'running', 'pending', 'interrupted']
+      .map(status => {
+        const n = results.filter(test => test.status === status).length;
+        return n ? n + ' ' + statusLabel(status).toLowerCase() : null;
+      }).filter(Boolean)].join(' · ')
+    : 'No linked tests selected in this run.';
+  return tag('section', { class: 'assessment', 'aria-label': 'Assessment overview' },
+    tag('h3', {}, 'Assessment overview'),
+    tag('div', { class: 'metrics' },
+      nodes.length > 1 ? metric(nodes.length - 1, 'Subrequirements') : null,
+      metric(scenarios.length, 'Scenarios'), metric(tests?.length ?? '…', 'Linked tests'),
+      metric(images.size, 'Reference images')),
+    focus.length ? tag('p', {}, tag('strong', {}, 'What is tested? '),
+      focus.slice(0, 3).join(' · '), focus.length > 3 ? ' · +' + (focus.length - 3) + ' more' : '') : null,
+    tag('p', {}, tag('strong', {}, 'Pass criteria '), tests?.length === 0
+      ? 'No automated tests are linked to this requirement.'
+      : 'The tree shows ✓ when every linked test passes. Skipped tests do not count as passes.'),
+    tests && missing ? text('muted', missing + ' of ' + scenarios.length + ' scenarios have no unique test match.') : null,
+    results ? text('assessment-results', stats) : null);
+}
+
+function openTimeline(view, testId) {
+  view.timelineMode = true;
+  view.pinnedTest = testId;
+  renderDetail(view);
+  view.detail.scrollTop = 0;
+}
+
+function stepRow(step, index) {
+  const kind = { 'pw:api': 'Action', expect: 'Assertion', 'test.step': 'Group', browser: 'Browser' }[step.category];
+  const completed = step.status === 'passed' && step.category !== 'expect';
+  const source = step.source;
+  const duration = step.duration >= 0 ? step.duration + ' ms' : '';
+  const code = source.code ? tag('pre', { class: 'cli-code', tabindex: '0' }, source.code) : null;
+  const copy = button('Copy snippet', 'quiet', async () => {
+    try {
+      await navigator.clipboard.writeText(source.code);
+      copy.textContent = 'Copied';
+    } catch {
+      window.getSelection().selectAllChildren(code);
+      copy.textContent = 'Press Ctrl+C or ⌘C';
+    }
+  });
+  return tag('details', { class: 'event ' + step.status, open: step.status === 'failed' },
+    tag('summary', {},
+      tag('span', { class: 'event-number' }, String(index + 1).padStart(2, '0')),
+      tag('span', { class: 'event-name' }, tag('small', {}, kind,
+        step.parent != null ? ' · inside step ' + (step.parent + 1) : ''), tag('strong', {}, step.title)),
+      tag('span', { class: 'event-duration' }, duration),
+      completed ? tag('span', { class: 'status' }, 'Completed') : badge(step.status)),
+    tag('div', { class: 'event-body' },
+      source.method ? tag('div', {}, tag('strong', {}, 'Playwright call '),
+        tag('code', { class: 'mono' }, source.method + '()')) : null,
+      source.file ? tag('div', { class: 'mono' }, source.file + ':' + source.line + ':' + source.column) : null,
+      code ?? text('muted', 'Playwright did not provide a matching source call.'),
+      code ? tag('div', { class: 'snippet-actions' }, text('muted', '… marks omitted values or code.'), copy) : null));
+}
+
+async function refreshSteps(view) {
+  const panel = view.timelinePanel;
+  const run = view.run;
+  if (!view.timelineMode || !panel?.testId || !run?.timeline) return;
+  const revision = run.timeline.revision;
+  if (panel.revision === revision || panel.loading) return;
+  panel.loading = true;
+  try {
+    const steps = await api('/api/runs/' + run.id + '/steps?test=' + encodeURIComponent(panel.testId));
+    if (view.timelinePanel !== panel || view.run?.id !== run.id) return;
+    panel.revision = revision;
+    const failed = steps.filter(step => step.status === 'failed').length;
+    const running = steps.filter(step => step.status === 'running').length;
+    panel.summary.textContent = steps.length
+      ? [steps.length + ' recorded steps', running && running + ' running', failed && failed + ' failed',
+        panel.failed && !failed && 'No recorded step reported the test failure.'].filter(Boolean).join(' · ')
+      : view.run.currentTestId === panel.testId ? 'Waiting for Playwright steps…' : 'No steps were recorded for this test.';
+    const follow = panel.list.scrollHeight - panel.list.scrollTop - panel.list.clientHeight < 20 &&
+      !panel.list.querySelector('[open]');
+    steps.forEach((step, index) => {
+      const old = panel.list.children[index];
+      if (old?.classList.contains(step.status)) return;
+      const row = stepRow(step, index);
+      if (old?.open) row.open = true;
+      if (old) old.replaceWith(row);
+      else panel.list.append(row);
+    });
+    if (follow && active(view.run)) panel.list.scrollTop = panel.list.scrollHeight;
+  } catch (error) {
+    panel.summary.textContent = 'Could not load steps. ' + error.message;
+  } finally {
+    panel.loading = false;
+    if (view.timelinePanel === panel && view.run?.timeline?.revision !== revision) void refreshSteps(view);
+  }
+}
+
+function timeline(view) {
+  const run = view.run;
+  const ids = new Set(scopedIds(view.selected));
+  const tests = run?.tests.filter(test => view.selected === view.app.root || ids.has(test.requirementId)) ?? [];
+  const current = tests.find(t => t.id === view.pinnedTest) ?? tests.find(t => t.id === run.currentTestId)
+    ?? tests.find(t => t.status === 'failed') ?? tests.find(t => t.status === 'passed') ?? tests[0];
+  const section = tag('section', { class: 'timeline', 'aria-label': 'Execution timeline' });
+  const reason = !run ? 'Run tests to see browser actions, assertions and source snippets.'
+    : !run.timeline ? 'This run predates step recording. Run the tests again to see steps.'
+    : !current ? 'This run did not include tests for this requirement. Select Overview to see the whole run.' : null;
+  if (reason) {
+    view.timelinePanel = null;
+    section.append(text('empty', reason));
+    return section;
+  }
+  const select = tag('select', { 'aria-label': 'Timeline test', onchange: () => openTimeline(view, select.value) },
+    ...tests.map(test => tag('option', { value: test.id, selected: test === current },
+      statusLabel(test.status) + ' · ' + test.title)));
+  const pinned = view.pinnedTest && active(run);
+  const note = current.timelineError ?? (current.status === 'pending' ? 'This test has not started.' : '');
+  const key = JSON.stringify([run.id, current.id, current.status, note]);
+  if (view.timelinePanel?.key !== key) {
+    view.timelinePanel = { key, testId: note ? null : current.id, failed: current.status === 'failed',
+      summary: text('muted', note || 'Loading steps…'), list: tag('div', { class: 'event-list' }) };
+  }
+  const panel = view.timelinePanel;
+  const passed = tests.filter(test => test.status === 'passed').length;
+  const outcome = tag('div', { class: 'timeline-outcome' },
+    tag('div', { class: 'test-heading' },
+      tag('strong', {}, (view.selected === view.app.root ? 'Run' : view.selected.id) +
+        ' · ' + passed + '/' + tests.length + ' tests passed'),
+      tag('span', {}, 'Selected test ', badge(current.status))),
+    current.status === 'failed' ? tag('pre', { class: 'test-error' },
+      current.errors?.join('\n') || 'Test failed. See the Playwright report for details.') : null,
+    panel.summary);
+  section.append(tag('div', { class: 'timeline-picker' }, select,
+    pinned ? button('Follow live', 'quiet', () => openTimeline(view)) : null),
+    text('muted', 'Completed means the call returned. The test can still fail in the surrounding code. Expand a step for its source.'),
+    outcome, panel.list);
+  void refreshSteps(view);
+  return section;
+}
+
 function testDetail(view, test) {
   const links = [external(`${test.file}:${test.line}`,
     `/source/${encodeURIComponent(view.app.id)}/${fileUrl(test.file)}`, 'chip mono')];
+  if (test.status && view.run?.timeline && test.requirementId) {
+    links.push(button('View steps', 'secondary', () => openTimeline(view, test.id)));
+  }
   if (test.status && view.run?.reportUrl) {
     links.push(external('Test report', `${view.run.reportUrl}#?testId=${encodeURIComponent(test.id)}`, 'chip'));
   }
@@ -249,6 +476,23 @@ function testDetail(view, test) {
 
 function renderDetail(view) {
   const node = view.selected;
+  const mode = button('Requirement', 'quiet', () => {
+    view.timelineMode = false;
+    renderDetail(view);
+  });
+  const execution = button('Execution timeline', 'quiet', () => openTimeline(view));
+  mode.setAttribute('aria-pressed', String(!view.timelineMode));
+  execution.setAttribute('aria-pressed', String(Boolean(view.timelineMode)));
+  view.detail.replaceChildren(
+    requirementPath(view),
+    tag('h2', { class: 'requirement-title' }, node.name),
+    tag('div', { class: 'detail-switch', role: 'group', 'aria-label': 'Requirement view' }, mode, execution));
+  view.referenceHeading.hidden = !node.references.length;
+  view.referenceGrid.replaceChildren(...node.references.map(image => imgButton(image, true)));
+  if (view.timelineMode) {
+    view.detail.append(timeline(view));
+    return;
+  }
   const runResults = new Map(view.run?.tests.map(test => [test.id, test]));
   const tests = (view.tests ?? view.run?.tests ?? [])
     .filter(test => test.requirementId === node.id)
@@ -261,7 +505,9 @@ function renderDetail(view) {
       const references = stepReferences(view, step);
       return tag('div', { class: 'scenario-step' },
         tag('dl', { class: 'steps' }, ...['Given', 'When', 'Then'].flatMap(label => step[label]
-          ? [tag('dt', {}, label), tag('dd', {}, String(step[label]))] : [])),
+          ? [tag('dt', {}, label, tag('small', {}, {
+              Given: 'Starting conditions', When: 'Actions', Then: 'Expected results',
+            }[label])), tag('dd', {}, String(step[label]))] : [])),
         references.length ? tag('div', { class: 'chips' }, ...references) : null);
     });
     const previous = view.scenarioOpen.get(scenario.id);
@@ -276,21 +522,19 @@ function renderDetail(view) {
     tag('div', { class: 'scenario-content' }, ...steps, test ? testDetail(view, test) : null));
   });
   const remaining = tests.filter(test => !associated.has(test.id));
-  view.detail.replaceChildren(
-    tag('div', { class: 'requirement-meta mono' }, node.id === 'ROOT' ? 'Overview' : node.id),
-    tag('h2', { class: 'requirement-title' }, node.name),
-    node.description ? text('requirement-text', node.description) : null,
+  view.detail.append(tag('div', {}, assessment(view),
+    node.description ? tag('section', { class: 'scenarios' },
+      tag('h3', {}, 'Description'), text('requirement-text', node.description)) : null,
     scenarios.length ? tag('section', { class: 'scenarios', 'aria-label': 'Scenarios' },
       tag('h3', {}, 'Scenarios'), ...scenarios) : null,
     remaining.length ? tag('section', { class: 'scenarios', 'aria-label': 'Requirement tests' },
       tag('h3', {}, 'Requirement tests'), ...remaining.map(test => testDetail(view, test))) : null,
     node.children.length ? tag('section', { class: 'scenarios', 'aria-label': 'Subrequirements' },
-      tag('h3', {}, 'Subrequirements'),
+      tag('h3', {}, 'Subrequirements (' + node.children.length + ')'),
       tag('div', { class: 'subrequirements' }, ...node.children.map(child =>
         tag('a', { href: appHash(view.app.id, child.id) },
-          tag('span', { class: 'mono' }, child.id), tag('span', {}, child.name))))) : null);
-  view.referenceHeading.hidden = !node.references.length;
-  view.referenceGrid.replaceChildren(...node.references.map(image => imgButton(image, true)));
+          tag('span', { class: 'mono' }, child.id), tag('strong', {}, child.name),
+          tag('span', { 'aria-hidden': 'true' }, '›'))))) : null));
 }
 
 function renderTarget(view) {
@@ -315,10 +559,113 @@ function togglePreview(view, open) {
   renderTarget(view);
 }
 
+function watchPreview(view, id) {
+  const tests = new Map(view.run.tests.map(test => [test.id, test.title]));
+  const stream = new EventSource(`/api/runs/${id}/preview`);
+  view.stream = stream;
+  const canvas = view.canvas;
+  const ctx = canvas.getContext('2d');
+  let testId;
+  let pending;
+  let decoding = false;
+  let displayed = false;
+
+  // Decode one frame at a time and drop superseded frames instead of building
+  // up playback delay. Keep the previous pixels visible during navigation.
+  async function paint() {
+    decoding = true;
+    while (pending && view.stream === stream) {
+      const frame = pending;
+      const sourceTest = testId;
+      pending = null;
+      try {
+        const bytes = Uint8Array.fromBase64 ? Uint8Array.fromBase64(frame)
+          : Uint8Array.from(atob(frame), char => char.charCodeAt(0));
+        const image = await createImageBitmap(new Blob([bytes], { type: 'image/jpeg' }));
+        if (view.stream === stream && sourceTest === testId) {
+          if (canvas.width !== image.width) canvas.width = image.width;
+          if (canvas.height !== image.height) canvas.height = image.height;
+          ctx.drawImage(image, 0, 0);
+          displayed = true;
+          if (view.liveHint.textContent) view.liveHint.textContent = '';
+        }
+        image.close();
+      } catch {
+        view.liveHint.textContent = 'Waiting for the next frame…';
+      }
+    }
+    decoding = false;
+  }
+
+  stream.onmessage = event => {
+    const preview = JSON.parse(event.data);
+    if (preview.testId !== testId) {
+      testId = preview.testId;
+      pending = null;
+      view.liveTitle.textContent = tests.get(testId) ?? '';
+    }
+    const step = preview.step ?? '';
+    if (view.liveStep.textContent !== step) view.liveStep.textContent = step;
+    if (preview.unavailable) view.liveHint.textContent = 'Live preview unavailable.';
+    else if (!displayed) view.liveHint.textContent = 'Waiting for Playwright…';
+    if (preview.frame) {
+      pending = preview.frame;
+      if (!decoding) void paint();
+    }
+  };
+}
+
 function elapsed(run) {
   const seconds = Math.max(0, Math.floor(((run.finishedAt ? Date.parse(run.finishedAt) : Date.now()) -
     Date.parse(run.startedAt)) / 1000));
   return `${Math.floor(seconds / 60)}m ${String(seconds % 60).padStart(2, '0')}s`;
+}
+
+function scopeLabel(node) {
+  if (!node) return 'Entire application';
+  return (node.id === 'ROOT' ? 'Overview' : node.id) + (node.children.length ? ' + all subrequirements' : ' only');
+}
+
+function showCommand(view) {
+  const tests = scopedTests(view);
+  const node = view.scope.value === 'app' ? null : view.selected;
+  const url = targetUrl(view.target.value.trim());
+  if (!url || !tests?.length) return;
+  const filename = `selection-${view.app.id}-${node?.id.replace(/[^a-z0-9.-]/gi, '_')}.txt`;
+  // Invoke Node directly so npm does not pass the URL through another shell.
+  const command = `node run-tests.cjs ./arc-bench/${view.app.id}/tests '${url.replaceAll("'", '%27')}'` +
+    (node ? ` --test-list ./${filename}` : '');
+  const code = tag('pre', { class: 'cli-code', tabindex: '0' }, command);
+  const feedback = tag('span', { role: 'status', class: 'muted' });
+  const copy = button('Copy command', 'primary', async () => {
+    try {
+      await navigator.clipboard.writeText(command);
+      feedback.textContent = 'Copied';
+    } catch {
+      window.getSelection().selectAllChildren(code);
+      feedback.textContent = 'Press Ctrl+C or ⌘C to copy.';
+    }
+  });
+  let download;
+  if (node) {
+    const list = tests.map(test => [test.file, ...test.titlePath].join(' › ')).join('\n');
+    download = tag('a', { class: 'button secondary', download: filename,
+      href: URL.createObjectURL(new Blob([list], { type: 'text/plain;charset=utf-8' })) }, 'Download test list');
+  }
+  const dialog = tag('dialog', { class: 'cli-dialog', 'aria-labelledby': 'cli-title' },
+    tag('div', { class: 'dialog-heading' }, tag('h2', { id: 'cli-title' }, 'Terminal command'),
+      button('Close', 'secondary', () => dialog.close())),
+    tag('div', { class: 'cli-body' },
+      tag('strong', {}, view.app.name + ' · ' + view.selection.textContent),
+      node ? text('', 'Save the test list in the repository root with the filename shown below. Replace any older copy.') : null,
+      download, text('', 'Run from the repository root in PowerShell or Bash.'),
+      code, tag('div', { class: 'run-actions' }, copy, feedback)));
+  dialog.addEventListener('close', () => {
+    if (download) URL.revokeObjectURL(download.href);
+    dialog.remove();
+  });
+  document.body.append(dialog);
+  dialog.showModal();
 }
 
 function renderControls(view) {
@@ -332,7 +679,11 @@ function renderControls(view) {
   view.stopButton.hidden = !running;
   view.stopButton.disabled = view.run?.status === 'stopping' || view.stopping;
   view.stopButton.textContent = view.run?.status === 'stopping' ? 'Stopping…' : 'Stop run';
-  view.selection.textContent = count === undefined ? 'Discovering tests…' : `${count} selected`;
+  view.command.disabled = view.runButton.disabled;
+  view.command.hidden = running;
+  const scope = scopeLabel(view.scope.value === 'app' ? null : view.selected);
+  const summary = count === undefined ? 'Discovering tests…' : count ? `${count} selected` : 'No tests in scope';
+  view.selection.textContent = scope + ' · ' + summary;
 }
 
 function renderRun(view) {
@@ -357,7 +708,7 @@ function renderRun(view) {
   view.liveProgress.value = done;
   const summary = running ? `${done}/${run.tests.length} completed`
     : `${passed} passed · ${failed} failed · ${skipped} skipped · ${run.tests.length - done} unfinished`;
-  const liveLabel = `${statusLabel(run.status)} · ${summary}`;
+  const liveLabel = `${run.requirementId ?? 'Entire application'} · ${statusLabel(run.status)} · ${summary}`;
   if (view.liveLabel.textContent !== liveLabel) view.liveLabel.textContent = liveLabel;
   view.liveElapsed.textContent = elapsed(run);
   view.resultSummary.replaceChildren(badge(run.status), tag('strong', {}, summary),
@@ -378,10 +729,10 @@ function renderRun(view) {
 
 function showFailure(view, test) {
   if (test.requirementId) {
+    view.timelineMode = false;
     const destination = appHash(view.app.id, test.requirementId);
     if (location.hash !== destination) {
-      window.history.pushState(null, '', destination);
-      setNode(view, test.requirementId);
+      visitRequirement(view, destination);
     }
     view.focusTest = test.id;
     renderDetail(view);
@@ -390,14 +741,32 @@ function showFailure(view, test) {
 }
 
 function updateRun(view, run) {
-  const detailsChanged = JSON.stringify(run.tests) !== JSON.stringify(view.run?.tests) ||
+  if (run.id !== view.run?.id) view.pinnedTest = null;
+  const detailsChanged = run.id !== view.run?.id || run.status !== view.run?.status ||
+    JSON.stringify(run.tests) !== JSON.stringify(view.run?.tests) ||
     run.reportUrl !== view.run?.reportUrl;
+  const startPreview = active(run) && (!active(view.run) || run.id !== view.run.id);
   view.run = run;
+  view.manualPreview.hidden = active(run);
+  view.livePreview.hidden = !active(run);
+  view.columns.classList.toggle('live-open', active(run));
+  if (startPreview) {
+    view.stream?.close();
+    view.livePreview.parentElement.scrollTop = 0;
+    watchPreview(view, run.id);
+  } else if (!active(run)) {
+    view.stream?.close();
+    view.stream = null;
+    view.canvas.width = 0;
+    view.liveTitle.textContent = '';
+    view.liveStep.textContent = '';
+    view.liveHint.textContent = '';
+  }
   renderRun(view);
   if (detailsChanged) {
     renderTree(view);
     renderDetail(view);
-  }
+  } else void refreshSteps(view);
 }
 
 async function refreshHistory(view) {
@@ -509,23 +878,45 @@ function loadWorkspace(app, id) {
   view.previewToggle.setAttribute('aria-controls', 'target-preview');
   view.previewHint = tag('p', { class: 'muted', hidden: true },
     'If the preview is blank or sign-in fails, open the app in a new tab.');
+  view.manualPreview = tag('div', {},
+    tag('h2', { class: 'panel-title' }, 'Target application'),
+    tag('label', { for: 'target-url' }, 'Application URL'), view.target, view.targetHint,
+    tag('div', { class: 'target-actions' }, view.openTarget, view.previewToggle),
+    view.frame, view.previewHint);
+  view.liveTitle = tag('strong');
+  view.liveStep = tag('p', { class: 'muted' });
+  view.canvas = tag('canvas', { width: 0, height: 0, 'aria-label': 'Live Playwright browser' });
+  view.liveHint = tag('p', { class: 'muted' });
+  view.liveImage = tag('div', { class: 'live-image' }, view.canvas, view.liveHint);
+  view.livePreview = tag('section', { class: 'live-preview', hidden: true },
+    tag('h2', { class: 'panel-title' }, 'Live Playwright preview'),
+    view.liveImage, view.liveTitle, view.liveStep);
   view.referenceHeading = tag('h2', { class: 'panel-title' }, 'Reference images');
   view.referenceGrid = tag('div', { class: 'reference-grid' });
   view.columns = tag('div', { class: 'workspace-columns' },
     tag('aside', { class: 'panel requirements', 'aria-label': 'Requirements' },
-      tag('h2', { class: 'panel-title' }, 'Requirements'), view.search, view.tree),
+      tag('h2', { class: 'panel-title' }, 'Requirements'), view.search,
+      view.tree,
+      tag('details', { class: 'tree-key muted' }, tag('summary', {}, 'How to read results'),
+        text('', 'Passed / selected includes subrequirements. Partial means only some linked tests were selected. ○ Not run or outside this run. — No linked tests.'))),
     view.detail,
     tag('aside', { class: 'panel target-panel', 'aria-label': 'Target application' },
-      tag('h2', { class: 'panel-title' }, 'Target application'),
-      tag('label', { for: 'target-url' }, 'Application URL'), view.target, view.targetHint,
-      tag('div', { class: 'target-actions' }, view.openTarget, view.previewToggle),
-      view.frame, view.previewHint, view.referenceHeading, view.referenceGrid));
+      view.manualPreview, view.livePreview, view.referenceHeading, view.referenceGrid));
+  view.columns.addEventListener('click', event => {
+    const link = event.target.closest('a');
+    if (!link || event.defaultPrevented || event.button !== 0 || event.ctrlKey || event.metaKey ||
+        event.altKey || event.shiftKey || !link.hash.startsWith(appHash(app.id) + '/')) return;
+    event.preventDefault();
+    if (link.hash !== location.hash) visitRequirement(view, link.hash, link.classList.contains('path-back'));
+    if (matchMedia('(max-width: 980px)').matches) view.detail.scrollIntoView({ block: 'start' });
+  });
 
   view.scope = tag('select', { id: 'run-scope', onchange: () => renderControls(view) },
     tag('option', { value: 'app' }, 'Entire application'), tag('option', { value: 'requirement' }, 'Selected requirement'));
   view.past = tag('select', { 'aria-label': 'Past runs', class: 'past-runs', hidden: true,
     onchange: () => { if (view.past.value) void watchRun(view, view.past.value); } });
-  view.selection = tag('span', { class: 'muted' });
+  view.selection = tag('span', { class: 'muted', role: 'status' });
+  view.command = button('View command', 'secondary', () => showCommand(view));
   view.runButton = button('Run tests', 'primary', () => startRun(view));
   view.stopButton = button('Stop run', 'stop', () => stopRun(view));
   view.resultsShortcut = button('View results', 'secondary', () => {
@@ -554,7 +945,7 @@ function loadWorkspace(app, id) {
     tag('label', { for: 'run-scope' }, 'Run scope'), view.scope, view.selection);
   const controls = tag('section', { class: 'run-bar', 'aria-label': 'Run controls' },
     view.runInputs, view.liveRun,
-    tag('div', { class: 'run-actions' }, view.resultsShortcut, view.runButton, view.stopButton));
+    tag('div', { class: 'run-actions' }, view.resultsShortcut, view.command, view.runButton, view.stopButton));
 
   page.className = 'page workspace';
   page.replaceChildren(
@@ -566,6 +957,7 @@ function loadWorkspace(app, id) {
   void discover(app.id).then(tests => {
     if (workspace !== view) return;
     view.tests = tests;
+    renderTree(view);
     renderDetail(view);
     renderControls(view);
   }).catch(error => {
@@ -588,9 +980,10 @@ async function navigate() {
       const node = encodedNode ? decodeURIComponent(encodedNode) : 'ROOT';
       if (workspace?.app.id === id) {
         setNode(workspace, node);
-        workspace.detail.scrollTop = 0;
+        workspace.detail.scrollTop = history.state?.detailTop ?? 0;
         return;
       }
+      workspace?.stream?.close();
       workspace = null;
       page.setAttribute('aria-busy', 'true');
       page.replaceChildren(text('empty', 'Loading application…'));
@@ -599,6 +992,7 @@ async function navigate() {
       catalogLink.hidden = false;
       loadWorkspace(app, node);
     } else {
+      workspace?.stream?.close();
       workspace = null;
       breadcrumbs.replaceChildren();
       catalogLink.hidden = true;

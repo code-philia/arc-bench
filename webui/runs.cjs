@@ -2,6 +2,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { fork } = require('node:child_process');
 const { randomUUID } = require('node:crypto');
+const Preview = require('./preview.cjs');
 const { repository, descendants, linkTests } = require('./catalog.cjs');
 
 const dataDirectory = path.join(__dirname, '.data', 'runs');
@@ -9,7 +10,7 @@ const catalogTests = new Map();
 let collectionQueue = Promise.resolve();
 let active;
 
-function launch(app, url, options = [], directory = '') {
+function launch(app, url, options = [], directory = '', pipe = '') {
   return fork(path.join(__dirname, 'worker.cjs'), [
     'test', '--config', path.join(__dirname, 'playwright.config.cjs'), ...options,
   ], {
@@ -22,6 +23,7 @@ function launch(app, url, options = [], directory = '') {
       ARC_BENCH_TEST_DIR: app.testDirectory,
       ARC_BENCH_BASE_URL: url,
       ARC_BENCH_UI_RUN_DIR: directory,
+      ARC_BENCH_UI_PIPE: pipe,
     },
   });
 }
@@ -96,6 +98,35 @@ function history(appId) {
   }));
 }
 
+function readPreview(id) {
+  return active?.run.id === id ? active.preview : null;
+}
+
+function archiveHistory() {
+  if (active) return false;
+  if (fs.existsSync(dataDirectory)) {
+    const archive = path.join(__dirname, '.data', 'archive');
+    fs.mkdirSync(archive, { recursive: true });
+    fs.renameSync(dataDirectory, path.join(archive, randomUUID()));
+  }
+  return true;
+}
+
+// Keep full step records out of the run summary polled by every open viewer.
+function readSteps(id, testId) {
+  const run = readRun(id);
+  const index = run?.tests.findIndex(test => test.id === testId);
+  if (index == null || index < 0) return null;
+  if (active?.run === run && run.currentTestId === testId) return active.steps;
+  if (!run.timeline) return [];
+  try {
+    return JSON.parse(fs.readFileSync(path.join(runDirectory(id), `steps-${index}.json`), 'utf8'));
+  } catch (error) {
+    if (error.code === 'ENOENT') return [];
+    throw error;
+  }
+}
+
 function start(app, target, requirementId, tests) {
   if (active) return null;
   const scope = requirementId && new Set(descendants(app.nodes.get(requirementId)).map(node => node.id));
@@ -115,13 +146,30 @@ function start(app, target, requirementId, tests) {
   const run = {
     id, appId: app.summary.id, target, requirementId, status: 'running',
     startedAt: new Date().toISOString(), finishedAt: null,
-    currentTestId: null, reportUrl: null, logs: '', errors: [],
+    currentTestId: null, reportUrl: null, logs: '', errors: [], timeline: { revision: 0 },
     tests: selected.map(test => ({ ...test, status: 'pending' })),
   };
   save(run, directory);
-  const child = launch(app, target, options, directory);
-  active = { child, run };
+  const preview = new Preview();
+  const child = launch(app, target, options, directory, preview.pipe);
+  active = { child, run, preview, steps: [] };
   const byId = new Map(run.tests.map(test => [test.id, test]));
+
+  function finishSteps() {
+    if (!run.currentTestId) return;
+    const index = run.tests.indexOf(byId.get(run.currentTestId));
+    for (const step of active.steps) {
+      if (step.status === 'running') step.status = 'interrupted';
+    }
+    try {
+      fs.writeFileSync(path.join(directory, `steps-${index}.json`), JSON.stringify(active.steps));
+    } catch {
+      run.tests[index].timelineError = 'Could not save this timeline.';
+    }
+    active.steps = [];
+    run.currentTestId = null;
+    run.timeline.revision++;
+  }
 
   child.on('message', ({ type, data }) => {
     if (type === 'tests' && (data.length !== byId.size || data.some(test => !byId.has(test.id)))) {
@@ -132,13 +180,24 @@ function start(app, target, requirementId, tests) {
     if (type === 'start' && byId.has(data)) {
       run.currentTestId = data;
       byId.get(data).status = 'running';
+      preview.begin(data);
+    }
+    if (type === 'step' && run.currentTestId === data.id) {
+      active.steps[data.index] = data.step;
+      run.timeline.revision++;
+      preview.state.step = data.step.title;
+      preview.publish();
+    }
+    if (type === 'stepEnd' && run.currentTestId === data.id && active.steps[data.index]) {
+      Object.assign(active.steps[data.index], { duration: data.duration, status: data.status });
+      run.timeline.revision++;
     }
     if (type === 'result' && byId.has(data.id)) {
       // Playwright may report tests skipped by an interrupted run as skipped.
       const test = byId.get(data.id);
       if (run.status === 'stopping' && test.status === 'pending' && data.status === 'skipped') return;
       Object.assign(test, data);
-      if (run.currentTestId === data.id) run.currentTestId = null;
+      if (run.currentTestId === data.id) finishSteps();
     }
   });
 
@@ -149,6 +208,7 @@ function start(app, target, requirementId, tests) {
   }
   child.on('error', error => run.errors.push(error.message));
   child.on('close', code => {
+    preview.close();
     const stopped = run.status === 'stopping' || code === 130;
     const browserMissing = run.tests.some(test =>
       test.errors?.some(error => /browserType\.launch: Executable doesn't exist/.test(error)));
@@ -158,7 +218,7 @@ function start(app, target, requirementId, tests) {
     if (run.status === 'error' && !run.errors.length) {
       run.errors.push('Playwright stopped before completing the evaluation. See the run log for details.');
     }
-    run.currentTestId = null;
+    finishSteps();
     for (const test of run.tests) {
       if (test.status === 'running') test.status = 'interrupted';
     }
@@ -188,4 +248,4 @@ function cancel(id) {
   return true;
 }
 
-module.exports = { collect, start, cancel, history, readRun, runDirectory };
+module.exports = { collect, start, cancel, history, archiveHistory, readRun, readPreview, readSteps, runDirectory };
